@@ -74,8 +74,18 @@ public sealed class UpdateService
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(30));
 
-        var destinationPath = Path.Combine(
-            Path.GetTempPath(), $"GunlukUygulamasi-Update-{Guid.NewGuid():N}.exe");
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+        {
+            localAppData = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "AppData",
+                "Local");
+        }
+
+        var cacheDirectory = Path.Combine(localAppData, "GunlukUygulamasi", "Cache");
+        Directory.CreateDirectory(cacheDirectory);
+        var destinationPath = Path.Combine(cacheDirectory, $"GunlukUygulamasi-Update-{Guid.NewGuid():N}.exe");
         var completed = false;
         try
         {

@@ -73,6 +73,7 @@ public partial class MainWindow : Window
         new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" };
 
     private readonly DiaryStorageService _storage = new();
+    private readonly AuthService _authService;
     private readonly DiarySecurityService _security;
     private readonly WeatherService _weatherService = new();
     private readonly ThemeService _themeService;
@@ -146,6 +147,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _authService = new AuthService(_storage);
+        SocialAuthView.AuthService = _authService;
+        SocialAuthView.AuthenticationChanged += SocialAuthView_AuthenticationChanged;
+        SocialAuthView.BadgeCountChanged += SocialAuthView_BadgeCountChanged;
         MiniAquarium.FishStateChanged += MiniAquarium_FishStateChanged;
         _themeService = new ThemeService(Application.Current);
         _startMinimized = Environment.GetCommandLineArgs()
@@ -187,7 +192,7 @@ public partial class MainWindow : Window
 
         _autoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _autoSaveTimer.Tick += AutoSaveTimer_Tick;
-        _savedNotificationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _savedNotificationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
         _savedNotificationTimer.Tick += (_, _) =>
         {
             _savedNotificationTimer.Stop();
@@ -719,11 +724,41 @@ public partial class MainWindow : Window
             var entries = _storage.LoadEntries(_encryptionKey!);
             foreach (var entry in entries)
             {
+                if (entry is null)
+                {
+                    continue;
+                }
+
+                entry.Title ??= string.Empty;
+                entry.Content ??= string.Empty;
+                entry.Mood ??= "Mutlu";
                 entry.Tags ??= [];
-                entry.PhotoPaths ??= [];
-                entry.PhotoItems ??= [];
-                entry.ContentStrokes ??= [];
+                entry.Tags = entry.Tags.Where(tag => !string.IsNullOrWhiteSpace(tag)).ToList();
+                entry.PhotoPaths = (entry.PhotoPaths ?? [])
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .ToList();
+                entry.PhotoItems = (entry.PhotoItems ?? [])
+                    .Where(photo => photo is not null)
+                    .ToList();
+                entry.ContentStrokes = (entry.ContentStrokes ?? [])
+                    .Where(stroke => stroke is not null)
+                    .ToList();
                 entry.WeatherBadge ??= string.Empty;
+                if (entry.Date == DateTime.MinValue)
+                {
+                    entry.Date = DateTime.Today;
+                }
+
+                if (entry.CreatedAt == DateTime.MinValue)
+                {
+                    entry.CreatedAt = DateTime.Now;
+                }
+
+                if (entry.UpdatedAt == DateTime.MinValue)
+                {
+                    entry.UpdatedAt = entry.CreatedAt;
+                }
+
                 foreach (var stroke in entry.ContentStrokes)
                 {
                     NormalizeStroke(stroke);
@@ -731,7 +766,10 @@ public partial class MainWindow : Window
 
                 foreach (var photo in entry.PhotoItems)
                 {
-                    photo.Strokes ??= [];
+                    photo.Path ??= string.Empty;
+                    photo.Strokes = (photo.Strokes ?? [])
+                        .Where(stroke => stroke is not null)
+                        .ToList();
                     foreach (var stroke in photo.Strokes)
                     {
                         NormalizeStroke(stroke);
@@ -744,7 +782,7 @@ public partial class MainWindow : Window
                     {
                         entry.PhotoItems.Add(new DiaryPhoto
                         {
-                            Path = entry.PhotoPaths[index],
+                            Path = entry.PhotoPaths[index] ?? string.Empty,
                             X = 40 + (index % 4) * 28,
                             Y = 40 + (index % 4) * 28
                         });
@@ -769,9 +807,14 @@ public partial class MainWindow : Window
 
             _reminderService.UpdateSettings(_settings);
             _themeTimer.Start();
+            if (!_settings.GuideDismissed)
+            {
+                ShowModal("guide");
+            }
         }
         catch (Exception exception)
         {
+            _ = CrashReportService.ReportCrashAsync(exception, nameof(LoadApplicationData));
             ShowError("Günlük verileri yüklenemedi veya çözülemedi.", exception);
         }
     }
@@ -783,6 +826,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        ShowDiaryView();
         NewEntryTitleTextBox.Text = string.Empty;
         NewEntryDatePicker.SelectedDate = DateTime.Today;
         NewEntryMoodComboBox.SelectedValue = _moods[0].Name;
@@ -799,7 +843,80 @@ public partial class MainWindow : Window
             WindowState = WindowState.Minimized;
         }
 
+        try
+        {
+            await _authService.InitializeAsync();
+            SocialAuthView.ShowUser(await _authService.GetCurrentSessionAsync());
+        }
+        catch (Exception exception)
+        {
+            await Dispatcher.InvokeAsync(() =>
+            {
+                SocialAuthView.ShowUser(null);
+                SocialAuthView.ShowError(AuthService.GetDetailedError(exception));
+            });
+        }
+
         await RefreshWeatherAsync();
+    }
+
+    private void SocialTabButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SocialAuthView.Visibility == Visibility.Visible)
+        {
+            ShowDiaryView();
+            return;
+        }
+
+        NoSelectionState.Visibility = Visibility.Collapsed;
+        EditorContainerGrid.Visibility = Visibility.Collapsed;
+        WeatherOverviewCapsule.Visibility = Visibility.Collapsed;
+        SocialAuthView.Visibility = Visibility.Visible;
+        SocialTabButton.Background = GetBrushResource("AccentSoftBrush", Brushes.Transparent);
+    }
+
+    private void SocialAuthView_AuthenticationChanged(AuthUser? user)
+    {
+        if (user is not null)
+        {
+            SocialAuthView.ShowUser(user);
+        }
+    }
+
+    private void SocialAuthView_BadgeCountChanged(int count)
+    {
+        void UpdateBadge()
+        {
+            SocialBadgeBorder.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            SocialBadgeText.Text = count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture);
+            SocialBadgeBorder.ToolTip = $"{count} okunmamış mesaj veya bekleyen arkadaşlık isteği";
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            UpdateBadge();
+        }
+        else
+        {
+            _ = Dispatcher.InvokeAsync(UpdateBadge);
+        }
+    }
+
+    private void ShowDiaryView()
+    {
+        SocialAuthView.Visibility = Visibility.Collapsed;
+        SocialTabButton.Background = GetBrushResource("BgElevatedBrush", Brushes.Transparent);
+        WeatherOverviewCapsule.Visibility = Visibility.Visible;
+        NoSelectionState.Visibility = _selectedEntry is null ? Visibility.Visible : Visibility.Collapsed;
+        EditorContainerGrid.Visibility = _selectedEntry is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SaveSettingsPreservingAuthSession()
+    {
+        var latestSettings = _storage.LoadSettings();
+        _settings.SupabaseSession = latestSettings.SupabaseSession;
+        _settings.SupabaseUsername = latestSettings.SupabaseUsername;
+        _storage.SaveSettings(_settings);
     }
 
     private void Window_StateChanged(object? sender, EventArgs e)
@@ -931,6 +1048,9 @@ public partial class MainWindow : Window
         }
     }
 
+    private Brush GetBrushResource(string resourceKey, Brush fallback) =>
+        TryFindResource(resourceKey) as Brush ?? fallback;
+
     private static string GetWeatherGlyph(int weatherCode, DateTime localTime)
     {
         if (localTime.Hour >= 20 || localTime.Hour < 6)
@@ -986,11 +1106,34 @@ public partial class MainWindow : Window
         }
 
         RequestWeatherBadge(entry);
+        ShowSavedNotification();
         CloseModal();
         UpdateEntryListState();
     }
 
     private void CancelModalButton_Click(object sender, RoutedEventArgs e) => CloseModal();
+
+    private void ShowGuideButton_Click(object sender, RoutedEventArgs e) => ShowModal("guide");
+
+    private void DismissGuideButton_Click(object sender, RoutedEventArgs e)
+    {
+        var wasGuideDismissed = _settings.GuideDismissed;
+        _settings.GuideDismissed = true;
+        try
+        {
+            SaveSettingsPreservingAuthSession();
+        }
+        catch (Exception exception)
+        {
+            _settings.GuideDismissed = wasGuideDismissed;
+            ShowError("Rehber tercihi kaydedilemedi.", exception);
+            return;
+        }
+
+        CloseModal();
+    }
+
+    private void StartAfterGuideButton_Click(object sender, RoutedEventArgs e) => CloseModal();
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1034,7 +1177,7 @@ public partial class MainWindow : Window
         _settings.AquariumFeedCount = MiniAquarium.FeedCount;
         try
         {
-            _storage.SaveSettings(_settings);
+            SaveSettingsPreservingAuthSession();
         }
         catch (Exception exception)
         {
@@ -1060,7 +1203,7 @@ public partial class MainWindow : Window
         _settings.ManualCity = city;
         try
         {
-            _storage.SaveSettings(_settings);
+            SaveSettingsPreservingAuthSession();
         }
         catch (Exception exception)
         {
@@ -1319,7 +1462,7 @@ public partial class MainWindow : Window
         try
         {
             _reminderService.SetStartWithWindows(_settings.StartWithWindows);
-            _storage.SaveSettings(_settings);
+            SaveSettingsPreservingAuthSession();
             if (DisablePasswordCheckBox.IsChecked == true)
             {
                 _security.SetPassword(_encryptionKey!, null);
@@ -1386,7 +1529,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        DeleteEntryConfirmationText.Text = $"“{_selectedEntry.DisplayTitle}” başlıklı günlük kalıcı olarak silinecek.";
+        DeleteEntryConfirmationText.Text = $"“{_selectedEntry.DisplayTitle}” başlıklı günlük kalıcı olarak silinecek. Bu işlem geri alınamaz.";
         ShowModal("delete");
     }
 
@@ -1426,29 +1569,69 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_hasUnsavedChanges && !SaveCurrentEntry())
+        try
         {
-            _isUpdatingList = true;
-            EntriesListBox.SelectedItem = _selectedEntry;
-            _isUpdatingList = false;
-            return;
-        }
+            if (_hasUnsavedChanges &&
+                MessageBox.Show(
+                    this,
+                    "Bu günlükte kaydedilmemiş değişiklikler var.\n\nEvet: Kaydet ve diğer günlüğe geç.\nHayır: Bu günlükte kal.",
+                    "Değişiklikleri kaydet?",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.Yes) != MessageBoxResult.Yes)
+            {
+                _isUpdatingList = true;
+                try
+                {
+                    EntriesListBox.SelectedItem = _selectedEntry;
+                }
+                finally
+                {
+                    _isUpdatingList = false;
+                }
 
-        _selectedEntry = EntriesListBox.SelectedItem as DiaryEntry;
-        LoadSelectedEntry();
-        UpdateEditorState();
+                return;
+            }
+
+            if (_hasUnsavedChanges && !SaveCurrentEntry())
+            {
+                _isUpdatingList = true;
+                try
+                {
+                    EntriesListBox.SelectedItem = _selectedEntry;
+                }
+                finally
+                {
+                    _isUpdatingList = false;
+                }
+
+                return;
+            }
+
+            ShowDiaryView();
+            _selectedEntry = EntriesListBox.SelectedItem as DiaryEntry;
+            LoadSelectedEntry();
+            UpdateEditorState();
+        }
+        catch (Exception exception)
+        {
+            _isUpdatingList = false;
+            System.Diagnostics.Trace.TraceError("Günlük seçimi başarısız oldu: {0}", exception);
+            _ = CrashReportService.ReportCrashAsync(exception, nameof(EntriesListBox_SelectionChanged));
+            ShowError("Seçilen günlük açılamadı. Diğer kayıtlarınızı kullanmaya devam edebilirsiniz.", exception);
+        }
     }
 
     private void LoadSelectedEntry()
     {
-        _savedNotificationTimer.Stop();
-        ClearSelectedPhoto();
-        _strokeUndoStack.Clear();
-        _strokeRedoStack.Clear();
-        UpdateStrokeHistoryButtons();
         _isLoadingEntry = true;
         try
         {
+            _savedNotificationTimer.Stop();
+            ClearSelectedPhoto();
+            _strokeUndoStack.Clear();
+            _strokeRedoStack.Clear();
+            UpdateStrokeHistoryButtons();
             if (_selectedEntry is null)
             {
                 EntryTitleTextBox.Text = string.Empty;
@@ -1468,23 +1651,44 @@ public partial class MainWindow : Window
                 return;
             }
 
-            EntryTitleTextBox.Text = _selectedEntry.Title;
+            EntryTitleTextBox.Text = _selectedEntry.Title ?? string.Empty;
             EntryDatePicker.SelectedDate = _selectedEntry.Date;
             EntryMoodComboBox.SelectedValue = _selectedEntry.Mood;
-            EntryTagsTextBox.Text = string.Join(" ", _selectedEntry.Tags.Select(tag => $"#{tag}"));
-            EntryContentTextBox.Text = _selectedEntry.Content;
+            EntryTagsTextBox.Text = string.Join(" ",
+                (_selectedEntry.Tags ?? []).Where(tag => !string.IsNullOrWhiteSpace(tag)).Select(tag => $"#{tag}"));
+            EntryContentTextBox.Text = _selectedEntry.Content ?? string.Empty;
             EntryContentTextBox.FontSize = _settings.EditorFontSize;
             EntryContentTextBox.FontFamily = new FontFamily(_settings.EditorFontFamily);
             RenderEntryPhotos();
             RenderWritingStrokes();
             PinEntryLabelText.Text = _selectedEntry.IsPinned ? "Sabitlemeyi Kaldır" : "Sabitle";
-            PinEntryButton.Foreground = (Brush)FindResource(
-                _selectedEntry.IsPinned ? "AccentHoverBrush" : "TextPrimaryBrush");
-            BrushModeLabelText.Text = _brushMode ? "Çizim: Açık" : "Çizim: Kapalı";
+            PinEntryButton.Foreground = GetBrushResource(
+                _selectedEntry.IsPinned ? "AccentHoverBrush" : "TextPrimaryBrush", Brushes.White);
+            BrushModeLabelText.Text = _brushMode ? "Yazı Moduna Dön" : "Çizim Yap";
             UpdateEditorStatistics();
             LastSavedText.Text = $"Son kaydetme: {_selectedEntry.FormattedUpdatedAt}";
             UpdateWeatherBadge();
             _hasUnsavedChanges = false;
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.TraceError(
+                "Günlük kaydı açılırken hata oluştu: {0}", exception);
+            _ = CrashReportService.ReportCrashAsync(exception, nameof(LoadSelectedEntry));
+            _selectedEntry = null;
+            EntryTitleTextBox.Text = string.Empty;
+            EntryDatePicker.SelectedDate = null;
+            EntryMoodComboBox.SelectedItem = null;
+            EntryTagsTextBox.Text = string.Empty;
+            EntryContentTextBox.Text = string.Empty;
+            PhotoCanvas.Children.Clear();
+            _photoVisuals.Clear();
+            _photoAspectRatios.Clear();
+            WritingInkCanvas.Children.Clear();
+            _hasUnsavedChanges = false;
+            ShowError("Günlük kaydı açılamadı. Diğer kayıtlarınızı kullanmaya devam edebilirsiniz.", exception);
+            UpdateEditorState();
+            UpdateEntryListState();
         }
         finally
         {
@@ -1556,8 +1760,8 @@ public partial class MainWindow : Window
 
         _selectedEntry.IsPinned = !_selectedEntry.IsPinned;
         PinEntryLabelText.Text = _selectedEntry.IsPinned ? "Sabitlemeyi Kaldır" : "Sabitle";
-        PinEntryButton.Foreground = (Brush)FindResource(
-            _selectedEntry.IsPinned ? "AccentHoverBrush" : "TextPrimaryBrush");
+        PinEntryButton.Foreground = GetBrushResource(
+            _selectedEntry.IsPinned ? "AccentHoverBrush" : "TextPrimaryBrush", Brushes.White);
         MarkEntryChanged();
         ApplySortOrder();
     }
@@ -1587,11 +1791,12 @@ public partial class MainWindow : Window
     private void BrushModeButton_Click(object sender, RoutedEventArgs e)
     {
         _brushMode = !_brushMode;
-        BrushModeLabelText.Text = _brushMode ? "Çizim: Açık" : "Çizim: Kapalı";
-        BrushModeButton.Background = (Brush)FindResource(_brushMode ? "AccentBrush" : "BgElevatedBrush");
+        BrushModeLabelText.Text = _brushMode ? "Yazı Moduna Dön" : "Çizim Yap";
+        BrushModeButton.Background = GetBrushResource(
+            _brushMode ? "AccentBrush" : "BgElevatedBrush", Brushes.Transparent);
         BrushModeButton.Foreground = _brushMode
             ? Brushes.White
-            : (Brush)FindResource("TextPrimaryBrush");
+            : GetBrushResource("TextPrimaryBrush", Brushes.White);
         DrawingToolsPanel.Visibility = _brushMode ? Visibility.Visible : Visibility.Collapsed;
         var toolCursor = _drawingTool == DrawingTool.Eraser ? Cursors.Cross : Cursors.Pen;
         DiaryWritingSurface.Cursor = _brushMode ? toolCursor : Cursors.Arrow;
@@ -1611,7 +1816,7 @@ public partial class MainWindow : Window
         {
             var button = new Button
             {
-                Style = (Style)FindResource("BrushSwatchButtonStyle"),
+                Style = TryFindResource("BrushSwatchButtonStyle") as Style,
                 Background = (Brush)new BrushConverter().ConvertFromString(option.Hex)!,
                 Tag = option.Hex,
                 ToolTip = option.Name,
@@ -1669,9 +1874,9 @@ public partial class MainWindow : Window
     private void SetToolButtonState(Button button, DrawingTool tool)
     {
         var selected = _drawingTool == tool;
-        button.Background = (Brush)FindResource(selected ? "AccentBrush" : "BgElevatedBrush");
-        button.BorderBrush = (Brush)FindResource(selected ? "AccentBrush" : "BorderSubtleBrush");
-        button.Foreground = (Brush)FindResource(selected ? "TextPrimaryBrush" : "TextSecondaryBrush");
+        button.Background = GetBrushResource(selected ? "AccentBrush" : "BgElevatedBrush", Brushes.Transparent);
+        button.BorderBrush = GetBrushResource(selected ? "AccentBrush" : "BorderSubtleBrush", Brushes.Gray);
+        button.Foreground = GetBrushResource(selected ? "TextPrimaryBrush" : "TextSecondaryBrush", Brushes.White);
     }
 
     private void UpdateBrushColorSelection()
@@ -1679,7 +1884,8 @@ public partial class MainWindow : Window
         foreach (var button in BrushPalettePanel.Children.OfType<Button>())
         {
             var selected = string.Equals(button.Tag as string, _brushColor, StringComparison.OrdinalIgnoreCase);
-            button.BorderBrush = (Brush)FindResource(selected ? "AccentBrush" : "BorderSubtleBrush");
+            button.BorderBrush = GetBrushResource(
+                selected ? "AccentBrush" : "BorderSubtleBrush", Brushes.Gray);
             button.BorderThickness = new Thickness(selected ? 2 : 1);
         }
     }
@@ -1706,10 +1912,10 @@ public partial class MainWindow : Window
         }
 
         BrushSizePreviewEllipse.Fill = _drawingTool == DrawingTool.Eraser
-            ? (Brush)FindResource("BgElevatedBrush")
+            ? GetBrushResource("BgElevatedBrush", Brushes.Transparent)
             : new SolidColorBrush(color);
         BrushSizePreviewEllipse.Stroke = _drawingTool == DrawingTool.Eraser
-            ? (Brush)FindResource("TextSecondaryBrush")
+            ? GetBrushResource("TextSecondaryBrush", Brushes.White)
             : Brushes.Transparent;
         BrushSizePreviewEllipse.ToolTip =
             $"{(_drawingTool == DrawingTool.Eraser ? "Silgi" : "Araç")} boyutu: {BrushSizeSlider.Value:0.#}";
@@ -1922,80 +2128,77 @@ public partial class MainWindow : Window
 
     private void RenderEntryPhotos()
     {
-        PhotoCanvas.Children.Clear();
-        _photoVisuals.Clear();
-        _photoAspectRatios.Clear();
-        if (_selectedEntry is null)
+        try
         {
-            return;
-        }
+            PhotoCanvas.Children.Clear();
+            _photoVisuals.Clear();
+            _photoAspectRatios.Clear();
+            if (_selectedEntry is null)
+            {
+                return;
+            }
 
-        foreach (var photo in _selectedEntry.PhotoItems)
+            foreach (var photo in _selectedEntry.PhotoItems ?? [])
+            {
+                if (photo is not null)
+                {
+                    RenderPhoto(photo);
+                }
+            }
+        }
+        catch (Exception exception)
         {
-            RenderPhoto(photo);
+            _ = CrashReportService.ReportCrashAsync(exception, nameof(RenderEntryPhotos));
+            System.Diagnostics.Trace.TraceError("Günlük fotoğrafları gösterilemedi: {0}", exception);
         }
     }
 
     private void RenderPhoto(DiaryPhoto photo)
     {
-        if (!File.Exists(photo.Path))
+        if (photo is null)
         {
             return;
         }
 
-        BitmapImage bitmap;
-        int sourcePixelWidth;
-        int sourcePixelHeight;
+        string? imagePath = null;
         try
         {
-            using (var stream = File.OpenRead(photo.Path))
+            imagePath = ResolvePhotoPath(photo.Path);
+            if (imagePath is null)
             {
-                var decoder = BitmapDecoder.Create(
-                    stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-                var sourceFrame = decoder.Frames[0];
-                sourcePixelWidth = sourceFrame.PixelWidth;
-                sourcePixelHeight = sourceFrame.PixelHeight;
+                RenderMissingPhoto(photo, "Fotoğraf bulunamadı");
+                return;
             }
 
-            bitmap = new BitmapImage();
+            var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            if (sourcePixelWidth > MaximumDecodedPhotoWidth)
-            {
-                bitmap.DecodePixelWidth = MaximumDecodedPhotoWidth;
-            }
-
-            bitmap.UriSource = new Uri(photo.Path, UriKind.Absolute);
+            bitmap.DecodePixelWidth = MaximumDecodedPhotoWidth;
+            bitmap.UriSource = new Uri(imagePath, UriKind.Absolute);
             bitmap.EndInit();
             bitmap.Freeze();
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
-                                         or NotSupportedException or UriFormatException or FileFormatException)
-        {
-            ShowError($"“{Path.GetFileName(photo.Path)}” fotoğrafının önizlemesi yüklenemedi.", exception);
-            return;
-        }
 
-        var aspectRatio = sourcePixelWidth / (double)sourcePixelHeight;
-        if (!double.IsFinite(aspectRatio) || aspectRatio <= 0)
-        {
-            aspectRatio = 4.0 / 3.0;
-        }
+            photo.Path = imagePath;
+            var aspectRatio = bitmap.PixelWidth / (double)bitmap.PixelHeight;
+            if (!double.IsFinite(aspectRatio) || aspectRatio <= 0)
+            {
+                aspectRatio = 4.0 / 3.0;
+            }
 
-        _photoAspectRatios[photo] = aspectRatio;
-        NormalizePhotoDimensions(photo, aspectRatio, photo.KeepAspectRatio);
-        ClampPhotoPosition(photo);
-        var image = new Image
-        {
-            Source = bitmap,
-            Stretch = photo.KeepAspectRatio ? Stretch.Uniform : Stretch.Fill,
-            IsHitTestVisible = false
-        };
-        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        var inkLayer = new Canvas { IsHitTestVisible = false };
-        var content = new Grid();
-        content.Children.Add(image);
-        content.Children.Add(inkLayer);
+            _photoAspectRatios[photo] = aspectRatio;
+            NormalizePhotoDimensions(photo, aspectRatio, photo.KeepAspectRatio);
+            ClampPhotoPosition(photo);
+            var image = new Image
+            {
+                Source = bitmap,
+                Stretch = photo.KeepAspectRatio ? Stretch.Uniform : Stretch.Fill,
+                IsHitTestVisible = false
+            };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.LowQuality);
+            var inkLayer = new Canvas { IsHitTestVisible = false };
+            var content = new Grid();
+            content.Children.Add(image);
+            content.Children.Add(inkLayer);
 
         var aspectIcon = new System.Windows.Shapes.Path
         {
@@ -2003,7 +2206,8 @@ public partial class MainWindow : Window
                 ? "M7,10V7A5,5 0 0,1 17,7V10 M6,10H18V21H6Z M12,14V17"
                 : "M8,10V7A4,4 0 0,1 15.7,5 M6,10H18V21H6Z M12,14V17 M17,5L21,9 M21,5L17,9"),
             Fill = Brushes.Transparent,
-            Stroke = (Brush)FindResource(photo.KeepAspectRatio ? "AccentHoverBrush" : "TextSecondaryBrush"),
+            Stroke = GetBrushResource(
+                photo.KeepAspectRatio ? "AccentHoverBrush" : "TextSecondaryBrush", Brushes.White),
             StrokeThickness = 1.5,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round,
@@ -2012,10 +2216,19 @@ public partial class MainWindow : Window
             Height = 16,
             Stretch = Stretch.Uniform
         };
+        var aspectRatioLabel = new TextBlock
+        {
+            Text = "Oran",
+            FontSize = 9,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var aspectRatioContent = new StackPanel { Orientation = Orientation.Horizontal };
+        aspectIcon.Margin = new Thickness(0, 0, 4, 0);
+        aspectRatioContent.Children.Add(aspectIcon);
+        aspectRatioContent.Children.Add(aspectRatioLabel);
         var aspectRatioToggle = new ToggleButton
         {
-            Style = (Style)FindResource("PhotoAspectRatioToggleStyle"),
-            Width = 32,
+            Style = TryFindResource("PhotoAspectRatioToggleStyle") as Style,
             Height = 30,
             Padding = new Thickness(6),
             Margin = new Thickness(3),
@@ -2023,7 +2236,7 @@ public partial class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Top,
             Visibility = Visibility.Collapsed,
             IsChecked = photo.KeepAspectRatio,
-            Content = aspectIcon,
+            Content = aspectRatioContent,
             ToolTip = photo.KeepAspectRatio
                 ? "En-boy oranı kilitli. Serbest boyutlandırmak için tıklayın."
                 : "Serbest boyutlandırma açık. Oranı korumak için tıklayın."
@@ -2043,7 +2256,7 @@ public partial class MainWindow : Window
             MaxHeight = bounds.MaxHeight,
             Tag = photo,
             Background = new SolidColorBrush(Color.FromRgb(25, 31, 45)),
-            BorderBrush = (Brush)FindResource("BorderSubtleBrush"),
+            BorderBrush = GetBrushResource("BorderSubtleBrush", Brushes.Gray),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             ClipToBounds = false,
@@ -2059,24 +2272,38 @@ public partial class MainWindow : Window
 
         var removeButton = new Button
         {
-            Content = new System.Windows.Shapes.Path
+            Content = new StackPanel
             {
-                Data = Geometry.Parse("M6,6L18,18 M18,6L6,18"),
-                Stroke = (Brush)FindResource("TextSecondaryBrush"),
-                StrokeThickness = 1.8,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                Width = 12,
-                Height = 12,
-                Stretch = Stretch.Uniform
+                Orientation = Orientation.Horizontal,
+                Children =
+                {
+                    new System.Windows.Shapes.Path
+                    {
+                        Data = Geometry.Parse("M6,6L18,18 M18,6L6,18"),
+                        Stroke = GetBrushResource("TextSecondaryBrush", Brushes.White),
+                        StrokeThickness = 1.8,
+                        StrokeStartLineCap = PenLineCap.Round,
+                        StrokeEndLineCap = PenLineCap.Round,
+                        Width = 12,
+                        Height = 12,
+                        Stretch = Stretch.Uniform,
+                        Margin = new Thickness(0, 0, 3, 0)
+                    },
+                    new TextBlock
+                    {
+                        Text = "Sil",
+                        FontSize = 10,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                }
             },
-            Width = 24,
+            Width = 48,
             Height = 24,
-            Padding = new Thickness(0),
+            Padding = new Thickness(3, 0, 3, 0),
             Margin = new Thickness(3),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
-            Style = (Style)FindResource("GhostIconButtonStyle"),
+            Style = TryFindResource("GhostIconButtonStyle") as Style,
             ToolTip = "Fotoğrafı günlükten kaldır"
         };
         removeButton.Click += (_, _) => RemovePhoto(photo);
@@ -2086,7 +2313,7 @@ public partial class MainWindow : Window
         {
             Width = 16,
             Height = 16,
-            Style = (Style)FindResource("PhotoResizeThumbStyle"),
+            Style = TryFindResource("PhotoResizeThumbStyle") as Style,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
             Cursor = Cursors.SizeNWSE,
@@ -2098,13 +2325,105 @@ public partial class MainWindow : Window
         resizeThumb.DragCompleted += (_, _) => CompletePhotoResize(photo);
         content.Children.Add(resizeThumb);
 
-        var visual = new PhotoVisual(frame, inkLayer, image, aspectRatioToggle, aspectIcon, resizeThumb);
-        _photoVisuals[photo] = visual;
-        Canvas.SetLeft(frame, photo.X);
-        Canvas.SetTop(frame, photo.Y);
-        Panel.SetZIndex(frame, PhotoCanvas.Children.Count);
-        PhotoCanvas.Children.Add(frame);
-        RenderPhotoStrokes(photo, inkLayer);
+            var visual = new PhotoVisual(frame, inkLayer, image, aspectRatioToggle, aspectIcon, resizeThumb);
+            _photoVisuals[photo] = visual;
+            Canvas.SetLeft(frame, photo.X);
+            Canvas.SetTop(frame, photo.Y);
+            Panel.SetZIndex(frame, PhotoCanvas.Children.Count);
+            PhotoCanvas.Children.Add(frame);
+            RenderPhotoStrokes(photo, inkLayer);
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.TraceError(
+                "Fotoğraf önizlemesi yüklenemedi ({0}): {1}", imagePath, exception);
+            _ = CrashReportService.ReportCrashAsync(exception, nameof(RenderPhoto));
+            RenderMissingPhoto(photo, "Fotoğraf açılamadı");
+        }
+    }
+
+    private string? ResolvePhotoPath(string? storedPath)
+    {
+        if (string.IsNullOrWhiteSpace(storedPath))
+        {
+            return null;
+        }
+
+        var candidates = new List<string>();
+        try
+        {
+            if (Path.IsPathRooted(storedPath) && File.Exists(storedPath))
+            {
+                return Path.GetFullPath(storedPath);
+            }
+
+            var appDirectory = AppContext.BaseDirectory;
+            var fileName = Path.GetFileName(storedPath);
+            foreach (var baseDirectory in new[]
+                     {
+                         Environment.CurrentDirectory,
+                         appDirectory,
+                         _storage.DataDirectory,
+                         _storage.PhotosDirectory
+                     })
+            {
+                candidates.Add(Path.Combine(baseDirectory, storedPath));
+                if (!string.IsNullOrWhiteSpace(fileName) &&
+                    !string.Equals(fileName, storedPath, StringComparison.Ordinal))
+                {
+                    candidates.Add(Path.Combine(baseDirectory, fileName));
+                }
+            }
+
+            if (!Path.IsPathRooted(storedPath) && File.Exists(storedPath))
+            {
+                return Path.GetFullPath(storedPath);
+            }
+
+            foreach (var candidate in candidates)
+            {
+                if (File.Exists(candidate))
+                {
+                    return Path.GetFullPath(candidate);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or
+                                           UnauthorizedAccessException or NotSupportedException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                "Fotoğraf yolu çözümlenemedi ({0}): {1}", storedPath, exception.Message);
+        }
+
+        return null;
+    }
+
+    private void RenderMissingPhoto(DiaryPhoto photo, string message)
+    {
+        photo.Width = double.IsFinite(photo.Width) && photo.Width > 0 ? photo.Width : 240;
+        photo.Height = double.IsFinite(photo.Height) && photo.Height > 0 ? photo.Height : 170;
+        ClampPhotoPosition(photo);
+        var placeholder = new Border
+        {
+            Width = photo.Width,
+            Height = photo.Height,
+            Background = GetBrushResource("BgElevatedBrush", Brushes.DimGray),
+            BorderBrush = GetBrushResource("BorderSubtleBrush", Brushes.Gray),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Child = new TextBlock
+            {
+                Text = message,
+                Foreground = GetBrushResource("TextSecondaryBrush", Brushes.WhiteSmoke),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(12)
+            }
+        };
+        Canvas.SetLeft(placeholder, photo.X);
+        Canvas.SetTop(placeholder, photo.Y);
+        PhotoCanvas.Children.Add(placeholder);
     }
 
     private void SelectPhoto(DiaryPhoto photo)
@@ -2120,7 +2439,8 @@ public partial class MainWindow : Window
             var isSelected = ReferenceEquals(candidate, photo);
             visual.AspectRatioToggle.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
             visual.ResizeThumb.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
-            visual.Frame.BorderBrush = (Brush)FindResource(isSelected ? "AccentBrush" : "BorderSubtleBrush");
+            visual.Frame.BorderBrush = GetBrushResource(
+                isSelected ? "AccentBrush" : "BorderSubtleBrush", Brushes.Gray);
             visual.Frame.BorderThickness = new Thickness(isSelected ? 1.5 : 1);
         }
     }
@@ -2132,7 +2452,7 @@ public partial class MainWindow : Window
         {
             visual.AspectRatioToggle.Visibility = Visibility.Collapsed;
             visual.ResizeThumb.Visibility = Visibility.Collapsed;
-            visual.Frame.BorderBrush = (Brush)FindResource("BorderSubtleBrush");
+            visual.Frame.BorderBrush = GetBrushResource("BorderSubtleBrush", Brushes.Gray);
             visual.Frame.BorderThickness = new Thickness(1);
         }
     }
@@ -2164,8 +2484,8 @@ public partial class MainWindow : Window
         visual.AspectRatioIcon.Data = Geometry.Parse(keepAspectRatio
             ? "M7,10V7A5,5 0 0,1 17,7V10 M6,10H18V21H6Z M12,14V17"
             : "M8,10V7A4,4 0 0,1 15.7,5 M6,10H18V21H6Z M12,14V17 M17,5L21,9 M21,5L17,9");
-        visual.AspectRatioIcon.Stroke = (Brush)FindResource(
-            keepAspectRatio ? "AccentHoverBrush" : "TextSecondaryBrush");
+        visual.AspectRatioIcon.Stroke = GetBrushResource(
+            keepAspectRatio ? "AccentHoverBrush" : "TextSecondaryBrush", Brushes.White);
         visual.AspectRatioToggle.ToolTip = keepAspectRatio
             ? "En-boy oranı kilitli. Serbest boyutlandırmak için tıklayın."
             : "Serbest boyutlandırma açık. Oranı korumak için tıklayın.";
@@ -2919,12 +3239,42 @@ public partial class MainWindow : Window
         return new SolidColorBrush(color);
     }
 
-    private static void NormalizeStroke(DiaryStroke stroke)
+    private static void NormalizeStroke(DiaryStroke? stroke)
     {
+        if (stroke is null)
+        {
+            return;
+        }
+
         stroke.Tool = Enum.TryParse<DrawingTool>(stroke.Tool, true, out var tool) && tool != DrawingTool.Eraser
             ? tool.ToString()
             : nameof(DrawingTool.Pen);
-        stroke.Points ??= [];
+        if (string.IsNullOrWhiteSpace(stroke.Color))
+        {
+            stroke.Color = "#FDE047";
+        }
+        else
+        {
+            try
+            {
+                _ = ColorConverter.ConvertFromString(stroke.Color);
+            }
+            catch (FormatException)
+            {
+                stroke.Color = "#FDE047";
+            }
+        }
+
+        if (!double.IsFinite(stroke.Thickness) || stroke.Thickness <= 0)
+        {
+            stroke.Thickness = 4;
+        }
+
+        stroke.Points = (stroke.Points ?? [])
+            .Where(point => point is not null &&
+                            double.IsFinite(point.X) &&
+                            double.IsFinite(point.Y))
+            .ToList();
     }
 
     private void ClampPhotoPosition(DiaryPhoto photo)
@@ -3015,6 +3365,26 @@ public partial class MainWindow : Window
         _selectedEntry.UpdatedAt = DateTime.Now;
         _hasUnsavedChanges = true;
         LastSavedText.Text = "Taslak — 10 saniye içinde kaydedilecek";
+    }
+
+    private void SaveEntryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedEntry is not null && SaveCurrentEntry())
+        {
+            ShowSavedNotification();
+        }
+    }
+
+    private void ShowSavedNotification()
+    {
+        if (_selectedEntry is null)
+        {
+            return;
+        }
+
+        LastSavedText.Text = "Günlüğün kaydedildi";
+        _savedNotificationTimer.Stop();
+        _savedNotificationTimer.Start();
     }
 
     private void AutoSaveTimer_Tick(object? sender, EventArgs e)
@@ -3125,7 +3495,7 @@ public partial class MainWindow : Window
         EmptyListPlaceholder.Visibility = anyMatches ? Visibility.Collapsed : Visibility.Visible;
         if (!anyMatches)
         {
-            EmptyListPlaceholder.Children.OfType<TextBlock>().First().Text =
+            EmptyListPlaceholderText.Text =
                 _entries.Count == 0 ? "Henüz günlük kaydı yok" : "Aramanızla eşleşen günlük bulunamadı";
         }
     }
@@ -3186,6 +3556,16 @@ public partial class MainWindow : Window
             return true;
         }
 
+        var today = DateTime.Today;
+        var currentMonthKey = _entries
+            .Where(entry => !entry.IsPinned && entry.Date.Year == today.Year && entry.Date.Month == today.Month)
+            .Select(entry => entry.ArchiveGroupKey)
+            .FirstOrDefault();
+        if (currentMonthKey is not null)
+        {
+            return string.Equals(groupKey, currentMonthKey, StringComparison.Ordinal);
+        }
+
         var newestMonthKey = _entries
             .Where(entry => !entry.IsPinned)
             .OrderByDescending(entry => entry.Date)
@@ -3241,15 +3621,7 @@ public partial class MainWindow : Window
     private void UpdateEntryListState()
     {
         EntryCountText.Text = $"{_entries.Count} kayıt";
-        if (_entries.Count == 0)
-        {
-            EmptyListPlaceholder.Visibility = Visibility.Visible;
-            EmptyListPlaceholder.Children.OfType<TextBlock>().First().Text = "Henüz günlük kaydı yok";
-        }
-        else
-        {
-            RefreshEntryFilter();
-        }
+        RefreshEntryFilter();
     }
 
     private void ApplySortOrder()
@@ -3283,6 +3655,7 @@ public partial class MainWindow : Window
         var card = GetModalCard(modalName);
         NewEntryModalCard.Visibility = modalName == "new-entry" ? Visibility.Visible : Visibility.Collapsed;
         SettingsModalCard.Visibility = modalName == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        GuideModalCard.Visibility = modalName == "guide" ? Visibility.Visible : Visibility.Collapsed;
         DeleteModalCard.Visibility = modalName == "delete" ? Visibility.Visible : Visibility.Collapsed;
         ShortcutHelpModalCard.Visibility = modalName == "shortcuts" ? Visibility.Visible : Visibility.Collapsed;
         ModalOverlayGrid.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
@@ -3302,6 +3675,7 @@ public partial class MainWindow : Window
     {
         "new-entry" => NewEntryModalCard,
         "settings" => SettingsModalCard,
+        "guide" => GuideModalCard,
         "delete" => DeleteModalCard,
         "shortcuts" => ShortcutHelpModalCard,
         _ => throw new ArgumentOutOfRangeException(nameof(modalName))
@@ -3474,11 +3848,9 @@ public partial class MainWindow : Window
                     e.Handled = true;
                     return;
                 case Key.S:
-                    if (SaveCurrentEntry() && _selectedEntry is not null)
+                    if (_selectedEntry is not null && SaveCurrentEntry())
                     {
-                        LastSavedText.Text = "Kaydedildi";
-                        _savedNotificationTimer.Stop();
-                        _savedNotificationTimer.Start();
+                        ShowSavedNotification();
                     }
                     e.Handled = true;
                     return;
@@ -3648,7 +4020,7 @@ public partial class MainWindow : Window
         _settings.EditorFontSize = newSize;
         try
         {
-            _storage.SaveSettings(_settings);
+            SaveSettingsPreservingAuthSession();
         }
         catch (Exception exception)
         {
@@ -3747,9 +4119,9 @@ public partial class MainWindow : Window
         _isEraserGesture = false;
         _lastEraserPoint = null;
         _brushMode = false;
-        BrushModeLabelText.Text = "Çizim: Kapalı";
-        BrushModeButton.Background = (Brush)FindResource("BgElevatedBrush");
-        BrushModeButton.Foreground = (Brush)FindResource("TextPrimaryBrush");
+        BrushModeLabelText.Text = "Çizim Yap";
+        BrushModeButton.Background = GetBrushResource("BgElevatedBrush", Brushes.Transparent);
+        BrushModeButton.Foreground = GetBrushResource("TextPrimaryBrush", Brushes.White);
         DrawingToolsPanel.Visibility = Visibility.Collapsed;
         DiaryWritingSurface.Cursor = Cursors.Arrow;
         EntryContentTextBox.Cursor = Cursors.IBeam;
@@ -3782,6 +4154,20 @@ public partial class MainWindow : Window
         Interlocked.Increment(ref _authenticationAttemptVersion);
         _autoSaveTimer.Stop();
         _savedNotificationTimer.Stop();
+        if (_hasUnsavedChanges &&
+            MessageBox.Show(
+                this,
+                "Kaydedilmemiş değişiklikler var.\n\nEvet: Kaydet ve uygulamayı kapat.\nHayır: Uygulama açık kalsın.",
+                "Değişiklikleri kaydet?",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.Yes) != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+            _autoSaveTimer.Start();
+            return;
+        }
+
         if (!SaveCurrentEntry())
         {
             e.Cancel = true;
@@ -3966,12 +4352,19 @@ public sealed class ArchiveGroupHeaderConverter : IValueConverter
         }
 
         var dateText = groupKey[(groupKey.LastIndexOf('|') + 1)..];
-        return DateTime.TryParseExact(
+        var parsed = DateTime.TryParseExact(
             dateText,
             "yyyy-MM",
             CultureInfo.InvariantCulture,
             DateTimeStyles.None,
-            out var month)
+            out var month) ||
+            DateTime.TryParseExact(
+                dateText,
+                "yyyy-MM",
+                TurkishCulture,
+                DateTimeStyles.None,
+                out month);
+        return parsed
             ? month.ToString("MMMM yyyy", TurkishCulture)
             : groupKey;
     }

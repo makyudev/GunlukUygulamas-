@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using GunlukUygulamasi.Models;
 
 namespace GunlukUygulamasi.Services;
@@ -14,7 +16,8 @@ public class DiaryStorageService
     {
         WriteIndented = true,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        Converters = { new SafeDateTimeConverter() }
     };
 
     public string DataDirectory { get; }
@@ -25,12 +28,21 @@ public class DiaryStorageService
     public DiaryStorageService(string? dataDirectory = null)
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        DataDirectory = dataDirectory ?? Path.Combine(localAppData, "GunlukUygulamasi");
+        if (string.IsNullOrWhiteSpace(localAppData))
+        {
+            localAppData = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "AppData",
+                "Local");
+        }
+
+        DataDirectory = Path.GetFullPath(dataDirectory ?? Path.Combine(localAppData, "GunlukUygulamasi"));
         Directory.CreateDirectory(DataDirectory);
 
         EntriesFilePath = Path.Combine(DataDirectory, "gunlukler.json");
         SettingsFilePath = Path.Combine(DataDirectory, "ayarlar.json");
         PhotosDirectory = Path.Combine(DataDirectory, "Fotograflar");
+        Directory.CreateDirectory(PhotosDirectory);
     }
 
     public List<DiaryEntry> LoadEntries(byte[] encryptionKey)
@@ -176,5 +188,38 @@ public class DiaryStorageService
                 File.Delete(tempPath);
             }
         }
+    }
+
+    private sealed class SafeDateTimeConverter : JsonConverter<DateTime>
+    {
+        private static readonly CultureInfo TurkishCulture = CultureInfo.GetCultureInfo("tr-TR");
+
+        public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.String)
+            {
+                var value = reader.GetString();
+                if (DateTime.TryParse(
+                        value,
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind,
+                        out var parsedDate) ||
+                    DateTime.TryParse(
+                        value,
+                        TurkishCulture,
+                        DateTimeStyles.AllowWhiteSpaces,
+                        out parsedDate))
+                {
+                    return parsedDate;
+                }
+
+                return DateTime.MinValue;
+            }
+
+            return DateTime.MinValue;
+        }
+
+        public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value);
     }
 }
