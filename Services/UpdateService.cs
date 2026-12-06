@@ -33,6 +33,11 @@ public sealed class UpdateService
         using var document = await JsonDocument.ParseAsync(content, cancellationToken: timeout.Token);
         var root = document.RootElement;
 
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException("GitHub Release yanıtı JSON nesnesi değil.");
+        }
+
         if (!root.TryGetProperty("tag_name", out var tagElement) ||
             tagElement.ValueKind != JsonValueKind.String)
         {

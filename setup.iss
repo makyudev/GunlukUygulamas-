@@ -1,6 +1,6 @@
 ﻿#define MyAppName "Kişisel Günlüğüm"
 #define MyAppExeName "GunlukUygulamasi.exe"
-#define MyAppVersion "1.0.3"
+#define MyAppVersion "1.0.4"
 
 [Setup]
 AppId={{9A9CC7CB-5D91-4E44-BF13-763CBA20CF26}
@@ -18,8 +18,8 @@ UsePreviousGroup=yes
 CloseApplications=yes
 RestartApplications=no
 OutputDir=Output
-OutputBaseFilename=KisiselGunlugum_Setup_1.0.3
-VersionInfoVersion=1.0.3
+OutputBaseFilename=KisiselGunlugum_Setup_1.0.4
+VersionInfoVersion=1.0.4
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\app.ico
 WizardStyle=modern

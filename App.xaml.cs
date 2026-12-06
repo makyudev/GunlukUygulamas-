@@ -81,23 +81,12 @@ public partial class App : Application
                   "Ayrıntılar Günlük Uygulaması klasöründeki crash.log dosyasına kaydedildi.";
 
             var owner = MainWindow is { IsVisible: true } ? MainWindow : null;
-            if (owner is not null)
-            {
-                MessageBox.Show(
-                    owner,
-                    warningText,
-                    "Günlük Uygulaması",
-                    MessageBoxButton.OK,
-                    canContinue ? MessageBoxImage.Warning : MessageBoxImage.Error);
-            }
-            else
-            {
-                MessageBox.Show(
-                    warningText,
-                    "Günlük Uygulaması",
-                    MessageBoxButton.OK,
-                    canContinue ? MessageBoxImage.Warning : MessageBoxImage.Error);
-            }
+            ThemedDialogService.Show(
+                owner,
+                warningText,
+                "Günlük Uygulaması",
+                MessageBoxButton.OK,
+                canContinue ? MessageBoxImage.Warning : MessageBoxImage.Error);
         }
         catch (Exception dialogException)
         {

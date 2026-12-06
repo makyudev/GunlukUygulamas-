@@ -398,6 +398,8 @@
                         </Button>
                         <controls:PixelAquariumControl x:Name="MiniAquarium" Height="120"
                                                        Margin="0,0,0,8" />
+                        <controls:CampfireAnimationControl x:Name="MiniCampfire" Height="120"
+                                                           Margin="0,0,0,8" />
                         <Button x:Name="SettingsButton" Style="{StaticResource SecondaryButtonStyle}"
                                 Click="SettingsButton_Click" HorizontalContentAlignment="Center"
                                 ToolTip="Tema, güvenlik ve diğer ayarları aç">
@@ -1048,11 +1050,20 @@
                                             <CheckBox x:Name="SettingsConfirmDeleteCheckBox"
                                                       Style="{StaticResource DarkCheckBoxStyle}"
                                                       Content="Günlük silerken onay iste" />
-                                            <CheckBox x:Name="SettingsShowAquariumCheckBox"
+                                            <TextBlock Text="Sol alt kutu" FontSize="12"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       Margin="2,14,0,6" />
+                                            <ComboBox x:Name="SettingsSidebarWidgetComboBox"
+                                                      Style="{StaticResource DarkComboBoxStyle}"
+                                                      Height="38" SelectedValuePath="Tag">
+                                                <ComboBoxItem Content="Kamp Ateşi" Tag="Campfire" />
+                                                <ComboBoxItem Content="Akvaryum" Tag="Aquarium" />
+                                            </ComboBox>
+                                            <CheckBox x:Name="SettingsShowWidgetCheckBox"
                                                       Style="{StaticResource DarkCheckBoxStyle}"
-                                                      Content="Mini akvaryumu göster"
-                                                      Margin="0,14,0,0" />
-                                            <TextBlock Text="Sol menüde sakin bir pixel balık akvaryumu gösterir."
+                                                      Content="Sol alt kutuyu göster"
+                                                      Margin="0,12,0,0" />
+                                            <TextBlock Text="Akvaryumda balığı besleyebilir, kamp ateşini izleyebilirsin."
                                                        FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"
                                                        Margin="30,4,0,0" TextWrapping="Wrap" />
                                         </StackPanel>

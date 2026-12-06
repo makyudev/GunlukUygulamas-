@@ -35,7 +35,9 @@ public sealed class WeatherService
             using var weatherDocument = JsonDocument.Parse(
                 await weatherResponse.Content.ReadAsStreamAsync(cancellationToken));
 
-            if (!weatherDocument.RootElement.TryGetProperty("current", out var current) ||
+            if (weatherDocument.RootElement.ValueKind != JsonValueKind.Object ||
+                !weatherDocument.RootElement.TryGetProperty("current", out var current) ||
+                current.ValueKind != JsonValueKind.Object ||
                 !current.TryGetProperty("temperature_2m", out var temperatureElement) ||
                 !current.TryGetProperty("weather_code", out var codeElement) ||
                 !temperatureElement.TryGetDouble(out var temperature) ||

@@ -10,9 +10,9 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>GunlukUygulamasi</AssemblyName>
     <RootNamespace>GunlukUygulamasi</RootNamespace>
-    <Version>1.0.3</Version>
-    <AssemblyVersion>1.0.3.0</AssemblyVersion>
-    <FileVersion>1.0.3.0</FileVersion>
+    <Version>1.0.4</Version>
+    <AssemblyVersion>1.0.4.0</AssemblyVersion>
+    <FileVersion>1.0.4.0</FileVersion>
     <Authors>GunlukUygulamasi</Authors>
     <Product>Günlük Uygulaması</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -25,6 +25,7 @@
   <ItemGroup>
     <Resource Include="app.ico" />
     <Resource Include="Assets\16x16_emoji_asset_pack_v1.1.png" />
+    <Resource Include="Assets\Small_sheet Outline.png" />
   </ItemGroup>
 
   <ItemGroup>

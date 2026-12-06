@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace GunlukUygulamasi.Models;
 
 public class AppSettings
@@ -15,9 +17,18 @@ public class AppSettings
     public bool GuideDismissed { get; set; }
     public string ReminderTime { get; set; } = "21:00";
     public string ThemeName { get; set; } = "Gece Mavisi";
-    public bool ShowMiniAquarium { get; set; } = true;
+    [JsonPropertyName("ShowMiniAquarium")]
+    public bool ShowSidebarWidget { get; set; } = true;
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public SidebarWidgetKind SidebarWidget { get; set; } = SidebarWidgetKind.Campfire;
     public string AquariumFishName { get; set; } = "Maviş";
     public int AquariumFeedCount { get; set; }
     public string? SupabaseSession { get; set; }
     public string? SupabaseUsername { get; set; }
+}
+
+public enum SidebarWidgetKind
+{
+    Campfire,
+    Aquarium
 }

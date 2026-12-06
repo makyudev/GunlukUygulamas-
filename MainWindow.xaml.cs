@@ -176,10 +176,7 @@ public partial class MainWindow : Window
         _moods = CreateMoodOptions();
         EntriesListBox.ItemsSource = _entries;
         _entriesView = CollectionViewSource.GetDefaultView(_entries);
-        _entriesView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(DiaryEntry.ArchiveGroupKey))
-        {
-            CustomSort = StringComparer.Ordinal
-        });
+        _entriesView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(DiaryEntry.ArchiveGroupKey)));
         EntryMoodComboBox.ItemsSource = _moods;
         NewEntryMoodComboBox.ItemsSource = _moods;
         EntryMoodComboBox.SelectedValuePath = nameof(MoodOption.Name);
@@ -205,7 +202,7 @@ public partial class MainWindow : Window
         try
         {
             _settings = _storage.LoadSettings();
-            ApplyAquariumSettings();
+            ApplySidebarWidgetSettings();
             if (!_security.HasConfiguration)
             {
                 ShowAuthenticationScreen(isFirstRunSetup: true);
@@ -680,7 +677,6 @@ public partial class MainWindow : Window
     {
         try
         {
-            _entries.Clear();
             _selectedEntry = null;
             _photoVisuals.Clear();
             _photoAspectRatios.Clear();
@@ -690,7 +686,7 @@ public partial class MainWindow : Window
             UpdateEditorState();
 
             _settings = _storage.LoadSettings();
-            ApplyAquariumSettings();
+            ApplySidebarWidgetSettings();
             _settings.DiaryName = string.IsNullOrWhiteSpace(_settings.DiaryName)
                 ? "Kişisel Günlüğüm"
                 : _settings.DiaryName.Trim();
@@ -722,6 +718,7 @@ public partial class MainWindow : Window
             EntryContentTextBox.FontFamily = new FontFamily(_settings.EditorFontFamily);
 
             var entries = _storage.LoadEntries(_encryptionKey!);
+            var normalizedEntries = new List<DiaryEntry>(entries.Count);
             foreach (var entry in entries)
             {
                 if (entry is null)
@@ -791,11 +788,21 @@ public partial class MainWindow : Window
 
                 entry.PhotoPaths = entry.PhotoItems.Select(photo => photo.Path).ToList();
                 entry.Mood = NormalizeMood(entry.Mood);
-                _entries.Add(entry);
+                normalizedEntries.Add(entry);
             }
 
-            ApplySortOrder();
-            UpdateEntryListState();
+            using (_entriesView!.DeferRefresh())
+            {
+                _entries.Clear();
+                foreach (var entry in normalizedEntries)
+                {
+                    _entries.Add(entry);
+                }
+
+                ApplySortOrder();
+            }
+
+            EntryCountText.Text = $"{_entries.Count} kayıt";
             try
             {
                 _reminderService.SetStartWithWindows(_settings.StartWithWindows);
@@ -814,6 +821,12 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            using (_entriesView!.DeferRefresh())
+            {
+                _entries.Clear();
+            }
+
+            EntryCountText.Text = $"{_entries.Count} kayıt";
             _ = CrashReportService.ReportCrashAsync(exception, nameof(LoadApplicationData));
             ShowError("Günlük verileri yüklenemedi veya çözülemedi.", exception);
         }
@@ -1143,7 +1156,8 @@ public partial class MainWindow : Window
         SettingsFontFamilyComboBox.SelectedItem = _settings.EditorFontFamily;
         SettingsSortNewestFirstCheckBox.IsChecked = _settings.SortNewestFirst;
         SettingsConfirmDeleteCheckBox.IsChecked = _settings.ConfirmDelete;
-        SettingsShowAquariumCheckBox.IsChecked = _settings.ShowMiniAquarium;
+        SettingsSidebarWidgetComboBox.SelectedValue = _settings.SidebarWidget.ToString();
+        SettingsShowWidgetCheckBox.IsChecked = _settings.ShowSidebarWidget;
         SettingsAutoWeatherBadgeCheckBox.IsChecked = _settings.AutoWeatherBadge;
         SettingsManualCityTextBox.Text = _settings.ManualCity ?? string.Empty;
         SettingsStartWithWindowsCheckBox.IsChecked = _settings.StartWithWindows;
@@ -1159,14 +1173,21 @@ public partial class MainWindow : Window
         ShowModal("settings");
     }
 
-    private void ApplyAquariumSettings()
+    private void ApplySidebarWidgetSettings()
     {
         _settings.AquariumFishName = string.IsNullOrWhiteSpace(_settings.AquariumFishName)
             ? "Maviş"
             : _settings.AquariumFishName.Trim();
         _settings.AquariumFeedCount = Math.Max(0, _settings.AquariumFeedCount);
         MiniAquarium.SetSavedState(_settings.AquariumFishName, _settings.AquariumFeedCount);
-        MiniAquarium.Visibility = _settings.ShowMiniAquarium ? Visibility.Visible : Visibility.Collapsed;
+
+        var showWidget = _settings.ShowSidebarWidget;
+        MiniAquarium.Visibility = showWidget && _settings.SidebarWidget == SidebarWidgetKind.Aquarium
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        MiniCampfire.Visibility = showWidget && _settings.SidebarWidget == SidebarWidgetKind.Campfire
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void MiniAquarium_FishStateChanged(object? sender, EventArgs e)
@@ -1297,7 +1318,7 @@ public partial class MainWindow : Window
             var release = await _updateService.GetLatestReleaseAsync();
             if (release is null)
             {
-                MessageBox.Show(this, "GitHub'da henüz yayımlanmış bir sürüm bulunmuyor.",
+                ThemedDialogService.Show(this, "GitHub'da henüz yayımlanmış bir sürüm bulunmuyor.",
                     "Güncelleme denetimi", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else if (release.Version > UpdateService.CurrentVersion)
@@ -1306,7 +1327,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                MessageBox.Show(this, $"Uygulama güncel. Son yayınlanan sürüm: {release.TagName}",
+                ThemedDialogService.Show(this, $"Uygulama güncel. Son yayınlanan sürüm: {release.TagName}",
                     "Güncelleme denetimi", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }
@@ -1333,7 +1354,7 @@ public partial class MainWindow : Window
             var release = await _updateService.GetLatestReleaseAsync();
             if (release is null)
             {
-                MessageBox.Show(this, "GitHub'da görüntülenecek yayımlanmış bir sürüm bulunmuyor.",
+                ThemedDialogService.Show(this, "GitHub'da görüntülenecek yayımlanmış bir sürüm bulunmuyor.",
                     "Güncelleme notları", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -1428,6 +1449,15 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (SettingsSidebarWidgetComboBox.SelectedValue is not string sidebarWidgetValue ||
+            !Enum.TryParse<SidebarWidgetKind>(sidebarWidgetValue, out var sidebarWidget) ||
+            !Enum.IsDefined(sidebarWidget))
+        {
+            ShowValidationError("Sol alt kutu için geçerli bir seçenek belirleyin.",
+                SettingsSidebarWidgetComboBox);
+            return;
+        }
+
         var newPassword = SettingsNewPasswordBox.Password;
         var confirmPassword = SettingsConfirmPasswordBox.Password;
         if (DisablePasswordCheckBox.IsChecked != true &&
@@ -1448,7 +1478,8 @@ public partial class MainWindow : Window
             EditorFontFamily = SettingsFontFamilyComboBox.SelectedItem as string ?? "Segoe UI",
             SortNewestFirst = SettingsSortNewestFirstCheckBox.IsChecked == true,
             ConfirmDelete = SettingsConfirmDeleteCheckBox.IsChecked == true,
-            ShowMiniAquarium = SettingsShowAquariumCheckBox.IsChecked == true,
+            ShowSidebarWidget = SettingsShowWidgetCheckBox.IsChecked == true,
+            SidebarWidget = sidebarWidget,
             AquariumFishName = MiniAquarium.FishName,
             AquariumFeedCount = MiniAquarium.FeedCount,
             AutoWeatherBadge = SettingsAutoWeatherBadgeCheckBox.IsChecked == true,
@@ -1491,7 +1522,7 @@ public partial class MainWindow : Window
         }
 
         _reminderService.UpdateSettings(_settings);
-        MiniAquarium.Visibility = _settings.ShowMiniAquarium ? Visibility.Visible : Visibility.Collapsed;
+        ApplySidebarWidgetSettings();
         _pendingThemeName = _settings.ThemeName;
         ApplyThemeSafely(_settings.ThemeName);
         UpdateWeatherBadge();
@@ -1512,7 +1543,7 @@ public partial class MainWindow : Window
 
     private void ShowValidationError(string message, Control control)
     {
-        MessageBox.Show(this, message, "Geçersiz bilgi", MessageBoxButton.OK, MessageBoxImage.Warning);
+        ThemedDialogService.Show(this, message, "Geçersiz bilgi", MessageBoxButton.OK, MessageBoxImage.Warning);
         control.Focus();
     }
 
@@ -1572,7 +1603,7 @@ public partial class MainWindow : Window
         try
         {
             if (_hasUnsavedChanges &&
-                MessageBox.Show(
+                ThemedDialogService.Show(
                     this,
                     "Bu günlükte kaydedilmemiş değişiklikler var.\n\nEvet: Kaydet ve diğer günlüğe geç.\nHayır: Bu günlükte kal.",
                     "Değişiklikleri kaydet?",
@@ -3450,20 +3481,24 @@ public partial class MainWindow : Window
             _isRefreshingEntryView = true;
             try
             {
-                _entriesView.Filter = item => item is DiaryEntry entry && terms.All(term =>
+                using (_entriesView.DeferRefresh())
                 {
-                    if (term.StartsWith('#'))
+                    _entriesView.Filter = item => item is DiaryEntry entry && terms.All(term =>
                     {
-                        var tag = term[1..];
-                        return entry.Tags.Any(existing => existing.Contains(tag, StringComparison.CurrentCultureIgnoreCase));
-                    }
+                        if (term.StartsWith('#'))
+                        {
+                            var tag = term[1..];
+                            return entry.Tags.Any(existing =>
+                                existing.Contains(tag, StringComparison.CurrentCultureIgnoreCase));
+                        }
 
-                    return entry.Title.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
-                           entry.Content.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
-                           entry.Mood.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
-                           entry.Tags.Any(existing => existing.Contains(term, StringComparison.CurrentCultureIgnoreCase));
-                });
-                _entriesView.Refresh();
+                        return entry.Title.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
+                               entry.Content.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
+                               entry.Mood.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
+                               entry.Tags.Any(existing =>
+                                   existing.Contains(term, StringComparison.CurrentCultureIgnoreCase));
+                    });
+                }
 
                 if ((selectedListItemBeforeRefresh is null ||
                      ReferenceEquals(selectedListItemBeforeRefresh, _selectedEntry)) &&
@@ -3627,23 +3662,35 @@ public partial class MainWindow : Window
     private void ApplySortOrder()
     {
         var selectedEntry = _selectedEntry;
-        var sorted = _settings.SortNewestFirst
-            ? _entries.OrderByDescending(entry => entry.IsPinned)
-                .ThenByDescending(entry => entry.Date).ThenByDescending(entry => entry.CreatedAt).ToArray()
-            : _entries.OrderByDescending(entry => entry.IsPinned)
-                .ThenBy(entry => entry.Date).ThenBy(entry => entry.CreatedAt).ToArray();
-
-        _isUpdatingList = true;
-        _entries.Clear();
-        foreach (var entry in sorted)
+        if (_entriesView is not null)
         {
-            _entries.Add(entry);
+            var dateDirection = _settings.SortNewestFirst
+                ? ListSortDirection.Descending
+                : ListSortDirection.Ascending;
+            using (_entriesView.DeferRefresh())
+            {
+                _entriesView.SortDescriptions.Clear();
+                _entriesView.SortDescriptions.Add(
+                    new SortDescription(nameof(DiaryEntry.ArchiveGroupKey), ListSortDirection.Ascending));
+                _entriesView.SortDescriptions.Add(
+                    new SortDescription(nameof(DiaryEntry.Date), dateDirection));
+                _entriesView.SortDescriptions.Add(
+                    new SortDescription(nameof(DiaryEntry.CreatedAt), dateDirection));
+            }
         }
 
-        EntriesListBox.SelectedItem = selectedEntry is not null && _entries.Contains(selectedEntry)
-            ? selectedEntry
-            : null;
-        _isUpdatingList = false;
+        _isUpdatingList = true;
+        try
+        {
+            EntriesListBox.SelectedItem = selectedEntry is not null && _entries.Contains(selectedEntry)
+                ? selectedEntry
+                : null;
+        }
+        finally
+        {
+            _isUpdatingList = false;
+        }
+
         RefreshEntryFilter();
     }
 
@@ -3733,7 +3780,7 @@ public partial class MainWindow : Window
         var entriesToExport = entries.ToArray();
         if (entriesToExport.Length == 0)
         {
-            MessageBox.Show(this, "Dışa aktarılacak günlük bulunamadı.", "Dışa Aktar",
+            ThemedDialogService.Show(this, "Dışa aktarılacak günlük bulunamadı.", "Dışa Aktar",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -3757,7 +3804,7 @@ public partial class MainWindow : Window
                 $"{Environment.NewLine}{new string('─', 64)}{Environment.NewLine}{Environment.NewLine}",
                 entriesToExport.Select(FormatEntryForExport));
             File.WriteAllText(dialog.FileName, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-            MessageBox.Show(this, "Günlük(ler) dışa aktarıldı.", "Dışa Aktar",
+            ThemedDialogService.Show(this, "Günlük(ler) dışa aktarıldı.", "Dışa Aktar",
                 MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception exception)
@@ -3789,11 +3836,6 @@ public partial class MainWindow : Window
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (AuthenticationOverlayGrid.Visibility == Visibility.Visible)
-        {
-            return;
-        }
-
-        if (MiniAquarium.IsEditingFishName && e.Key == Key.Escape)
         {
             return;
         }
@@ -4155,7 +4197,7 @@ public partial class MainWindow : Window
         _autoSaveTimer.Stop();
         _savedNotificationTimer.Stop();
         if (_hasUnsavedChanges &&
-            MessageBox.Show(
+            ThemedDialogService.Show(
                 this,
                 "Kaydedilmemiş değişiklikler var.\n\nEvet: Kaydet ve uygulamayı kapat.\nHayır: Uygulama açık kalsın.",
                 "Değişiklikleri kaydet?",
@@ -4186,7 +4228,7 @@ public partial class MainWindow : Window
 
     private void ShowError(string message, Exception exception)
     {
-        MessageBox.Show(this, $"{message}\n\nAyrıntı: {exception.Message}", "Günlük Uygulaması",
+        ThemedDialogService.Show(this, $"{message}\n\nAyrıntı: {exception.Message}", "Günlük Uygulaması",
             MessageBoxButton.OK, MessageBoxImage.Error);
     }
 

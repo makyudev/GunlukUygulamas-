@@ -147,9 +147,25 @@ public class DiaryEntry : INotifyPropertyChanged
     public string DisplayTitle => string.IsNullOrWhiteSpace(Title) ? "Başlıksız Günlük" : Title.Trim();
 
     [JsonIgnore]
-    public string ArchiveGroupKey => IsPinned
-        ? "0|Sabitlenenler"
-        : $"1|{9999 - Date.Year:D4}|{12 - Date.Month:D2}|{Date.ToString("yyyy-MM", CultureInfo.InvariantCulture)}";
+    public string ArchiveGroupKey
+    {
+        get
+        {
+            if (IsPinned)
+            {
+                return "0|Sabitlenenler";
+            }
+
+            var date = Date == DateTime.MinValue ? DateTime.Today : Date;
+            return string.Concat(
+                "1|",
+                (9999 - date.Year).ToString("D4", CultureInfo.InvariantCulture),
+                "|",
+                (12 - date.Month).ToString("D2", CultureInfo.InvariantCulture),
+                "|",
+                date.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+        }
+    }
 
     [JsonIgnore]
     public string FormattedDate => Date.ToString("dd MMMM yyyy, dddd", TurkishCulture);
