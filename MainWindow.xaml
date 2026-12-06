@@ -769,6 +769,20 @@
                 </Border>
             </Grid>
         </Grid>
+        <Border x:Name="SocialNotificationBorder" Panel.ZIndex="20"
+                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,22,0"
+                MaxWidth="390" Padding="16,12" CornerRadius="12"
+                Background="{DynamicResource BgSurfaceBrush}"
+                BorderBrush="{DynamicResource BorderFocusBrush}" BorderThickness="1"
+                Visibility="Collapsed">
+            <StackPanel>
+                <TextBlock x:Name="SocialNotificationTitleText" FontSize="13" FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                <TextBlock x:Name="SocialNotificationMessageText" Margin="0,4,0,0"
+                           FontSize="12" TextWrapping="Wrap"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+            </StackPanel>
+        </Border>
         <Grid x:Name="ModalOverlayGrid" Panel.ZIndex="10" Background="{DynamicResource ModalOverlayBrush}"
               Visibility="Collapsed" Opacity="0">
             <Border x:Name="NewEntryModalCard" Width="560" MaxHeight="680" Padding="28"
@@ -1117,6 +1131,13 @@
                                             <TextBox x:Name="SettingsReminderTimeTextBox"
                                                      Style="{StaticResource DarkTextBoxStyle}" MaxLength="5" Width="150"
                                                      HorizontalAlignment="Left" />
+                                            <CheckBox x:Name="SettingsNotificationSoundCheckBox"
+                                                      Style="{StaticResource DarkCheckBoxStyle}"
+                                                      Content="Sosyal bildirimlerde ses çal"
+                                                      Margin="0,14,0,0" />
+                                            <TextBlock Text="Yeni arkadaşlık isteği veya mesaj geldiğinde kısa bir ses çalar."
+                                                       FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       Margin="30,4,0,0" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -1232,96 +1253,144 @@
                     </Grid>
                 </Grid>
             </Border>
-            <Border x:Name="GuideModalCard" Width="620" MaxHeight="680" Padding="30"
+            <Border x:Name="GuideModalCard" Width="640" MaxHeight="700" Padding="26"
                     Background="{DynamicResource BgSidebarBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
                     BorderThickness="1" CornerRadius="16" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Visibility="Collapsed">
                 <StackPanel>
-                    <TextBlock Text="Günlük Uygulamasına Hoş Geldin" FontSize="22" FontWeight="Bold"
-                               Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,6" />
-                    <TextBlock Text="Başlamak için bu üç kısa adımı takip edebilirsin."
-                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
-                               Margin="0,0,0,18" />
-                    <Border Padding="14" Margin="0,0,0,10"
-                            Background="{DynamicResource BgSurfaceBrush}"
-                            BorderBrush="{DynamicResource BorderSubtleBrush}"
-                            BorderThickness="1" CornerRadius="10">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="38" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Border Width="28" Height="28" CornerRadius="14"
-                                    Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Top">
-                                <TextBlock Text="1" FontSize="14" FontWeight="Bold"
-                                           Foreground="{DynamicResource AccentHoverBrush}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <StackPanel Grid.Column="1">
-                                <TextBlock Text="Günlük Yaz" FontSize="14" FontWeight="SemiBold"
+                    <Grid Margin="0,0,0,18">
+                        <StackPanel>
+                            <TextBlock Text="Günlüğüne hoş geldin" FontSize="22" FontWeight="Bold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,5" />
+                            <TextBlock Text="Dört kısa adımda günlük köşeni keşfet."
+                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                        </StackPanel>
+                        <Border HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Padding="10,6" CornerRadius="12"
+                                Background="{DynamicResource AccentSoftBrush}">
+                            <TextBlock x:Name="GuideStepIndicatorText" Text="1 / 4"
+                                       FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource AccentHoverBrush}" />
+                        </Border>
+                    </Grid>
+                    <Grid Margin="0,0,0,18">
+                        <Border x:Name="GuideStep1Card" Padding="18" CornerRadius="12"
+                                Background="{DynamicResource BgSurfaceBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="42" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="30" Height="30" CornerRadius="15"
+                                        Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Top">
+                                    <TextBlock Text="1" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource AccentHoverBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="Günün nasıl geçti?" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    <TextBlock Text="Yeni Günlük'e dokun, bir başlık ve birkaç satır ekle. Yazın otomatik kaydedilir."
+                                               FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Border x:Name="GuideStep2Card" Padding="18" CornerRadius="12"
+                                Background="{DynamicResource BgSurfaceBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                Visibility="Collapsed">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="42" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="30" Height="30" CornerRadius="15"
+                                        Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Top">
+                                    <TextBlock Text="2" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource AccentHoverBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="Anılarını renklendir" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    <TextBlock Text="Fotoğraf ekle; çizim araçlarıyla sayfana kendi dokunuşunu kat. Etiketler aradığını bulmanı kolaylaştırır."
+                                               FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Border x:Name="GuideStep3Card" Padding="18" CornerRadius="12"
+                                Background="{DynamicResource BgSurfaceBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="Kendi köşeni seç" FontSize="16" FontWeight="SemiBold"
                                            Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock Text="“Yeni Günlük” düğmesine bas, başlığını ve yazını ekle, ardından kaydet."
+                                <TextBlock Text="Aşağıdan bir görünüm seç; önizleme hemen değişsin. Seçimin rehber tamamlanınca kaydedilir."
                                            FontSize="12" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0" />
+                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,10" />
+                                <ComboBox x:Name="GuideWidgetComboBox"
+                                          Style="{StaticResource DarkComboBoxStyle}"
+                                          Height="38" SelectedValuePath="Tag"
+                                          SelectionChanged="GuideWidgetComboBox_SelectionChanged">
+                                    <ComboBoxItem Content="Kamp Ateşi" Tag="Campfire" />
+                                    <ComboBoxItem Content="Akvaryum" Tag="Aquarium" />
+                                </ComboBox>
+                                <Grid Height="120" Margin="0,12,0,0">
+                                    <controls:CampfireAnimationControl x:Name="GuideCampfirePreview"
+                                                                       Visibility="Visible" />
+                                    <controls:PixelAquariumControl x:Name="GuideAquariumPreview"
+                                                                   IsHitTestVisible="False"
+                                                                   Visibility="Collapsed" />
+                                </Grid>
                             </StackPanel>
-                        </Grid>
-                    </Border>
-                    <Border Padding="14" Margin="0,0,0,10"
-                            Background="{DynamicResource BgSurfaceBrush}"
-                            BorderBrush="{DynamicResource BorderSubtleBrush}"
-                            BorderThickness="1" CornerRadius="10">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="38" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Border Width="28" Height="28" CornerRadius="14"
-                                    Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Top">
-                                <TextBlock Text="2" FontSize="14" FontWeight="Bold"
-                                           Foreground="{DynamicResource AccentHoverBrush}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <StackPanel Grid.Column="1">
-                                <TextBlock Text="Resim / Çizim Ekle" FontSize="14" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock Text="Günlüğünü açıp “Resim Ekle” ile fotoğraf seç veya “Çizim Yap” ile sayfana çiz."
-                                           FontSize="12" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-                    <Border Padding="14" Margin="0,0,0,18"
-                            Background="{DynamicResource BgSurfaceBrush}"
-                            BorderBrush="{DynamicResource BorderSubtleBrush}"
-                            BorderThickness="1" CornerRadius="10">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="38" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Border Width="28" Height="28" CornerRadius="14"
-                                    Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Top">
-                                <TextBlock Text="3" FontSize="14" FontWeight="Bold"
-                                           Foreground="{DynamicResource AccentHoverBrush}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <StackPanel Grid.Column="1">
-                                <TextBlock Text="Şifre &amp; Sosyal" FontSize="14" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock Text="Ayarlar &gt; Güvenlik bölümünden PIN/parola belirle; Sosyal sekmesinden hesabına giriş yap."
-                                           FontSize="12" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        </Border>
+                        <Border x:Name="GuideStep4Card" Padding="18" CornerRadius="12"
+                                Background="{DynamicResource BgSurfaceBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                Visibility="Collapsed">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="42" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="30" Height="30" CornerRadius="15"
+                                        Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Top">
+                                    <TextBlock Text="4" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource AccentHoverBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="Günlüğün güvende" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    <TextBlock Text="Ayarlar &gt; Güvenlik bölümünden PIN veya parola belirleyerek günlüğüne başkalarının erişmesini önle."
+                                               FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
                         <Button Style="{StaticResource SecondaryButtonStyle}"
-                                Content="Bir daha gösterme"
-                                Click="DismissGuideButton_Click" Margin="0,0,8,0" />
-                        <Button Style="{StaticResource PrimaryButtonStyle}"
-                                Content="Anladım, Başla"
-                                Click="StartAfterGuideButton_Click" />
-                    </StackPanel>
+                                Content="Rehberi atla" Click="DismissGuideButton_Click"
+                                HorizontalAlignment="Left" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <Button x:Name="GuideBackButton" Style="{StaticResource SecondaryButtonStyle}"
+                                    Content="Geri" Click="GuideBackButton_Click" Margin="0,0,8,0"
+                                    IsEnabled="False" />
+                            <Button x:Name="GuideNextButton" Style="{StaticResource PrimaryButtonStyle}"
+                                    Content="İleri" Click="GuideNextButton_Click" />
+                            <Button x:Name="GuideFinishButton" Style="{StaticResource PrimaryButtonStyle}"
+                                    Content="Rehberi tamamla" Click="StartAfterGuideButton_Click"
+                                    Visibility="Collapsed" />
+                        </StackPanel>
+                    </Grid>
                 </StackPanel>
             </Border>
             <Border x:Name="DeleteModalCard" Width="440" Padding="28"

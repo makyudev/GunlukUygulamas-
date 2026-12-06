@@ -1,0 +1,14 @@
+<UserControl x:Class="GunlukUygulamasi.Controls.ProfileAvatarControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             MinWidth="32" MinHeight="32">
+    <Grid>
+        <Ellipse x:Name="AvatarEllipse"
+                 Fill="{DynamicResource AccentSoftBrush}"
+                 Stroke="{DynamicResource BorderSubtleBrush}"
+                 StrokeThickness="1" />
+        <TextBlock x:Name="AvatarInitialText"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                   FontWeight="SemiBold" Foreground="{DynamicResource AccentHoverBrush}" />
+    </Grid>
+</UserControl>

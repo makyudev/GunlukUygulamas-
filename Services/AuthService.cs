@@ -36,6 +36,8 @@ public sealed class AuthService
         CrashReportService.RegisterAuthService(this);
     }
 
+    internal string DataDirectory => _storage.DataDirectory;
+
     public event Action<AuthStateChangedEventArgs>? AuthStateChanged;
 
     internal (Supabase.Client? Client, Guid? UserId) GetCrashReportContext()

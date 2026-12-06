@@ -1,10 +1,12 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using GunlukUygulamasi.Models;
 using GunlukUygulamasi.Services;
+using Microsoft.Win32;
 
 namespace GunlukUygulamasi;
 
@@ -24,9 +26,13 @@ public partial class SocialView : UserControl
     private Guid? _currentUserId;
     private Guid? _activeFriendId;
     private int _chatGeneration;
+    private int _socialGeneration;
+    private int _relationshipsRequestVersion;
+    private int _unreadRefreshVersion;
     private int _unreadMessageCount;
     private bool _isBusy;
     private bool _isSendingChatMessage;
+    private bool _isUploadingProfileAvatar;
     private bool _isTyping;
     private Task _realtimeCleanupTask = Task.CompletedTask;
 
@@ -46,6 +52,7 @@ public partial class SocialView : UserControl
     }
 
     public event Action<int>? BadgeCountChanged;
+    public event Action<SocialNotification>? NotificationRequested;
 
     public SocialView()
     {
@@ -69,11 +76,14 @@ public partial class SocialView : UserControl
             return;
         }
 
+        var generation = ++_socialGeneration;
         if (_currentUser is not null)
         {
             _realtimeCleanupTask = UnsubscribeAfterUserChangeAsync();
         }
 
+        _isBusy = false;
+        SetBusy(false);
         _chatGeneration++;
         _activeFriendId = null;
         _currentUserId = null;
@@ -100,7 +110,7 @@ public partial class SocialView : UserControl
         }
 
         UsernameText.Text = user.Username;
-        _ = LoadSocialDataAsync();
+        _ = LoadSocialDataAsync(generation);
     }
 
     public void ShowError(string message)
@@ -108,7 +118,7 @@ public partial class SocialView : UserControl
         SetStatus(message, isError: true);
     }
 
-    private async Task LoadSocialDataAsync()
+    private async Task LoadSocialDataAsync(int generation)
     {
         if (_friendService is null || _chatService is null)
         {
@@ -125,7 +135,16 @@ public partial class SocialView : UserControl
             }
             catch (Exception exception)
             {
-                await Dispatcher.InvokeAsync(() => SetStatus(exception.Message, isError: true));
+                if (IsCurrentSocialGeneration(generation))
+                {
+                    await Dispatcher.InvokeAsync(() => SetStatus(exception.Message, isError: true));
+                }
+
+                return;
+            }
+
+            if (!IsCurrentSocialGeneration(generation))
+            {
                 return;
             }
 
@@ -138,63 +157,100 @@ public partial class SocialView : UserControl
 
             await Dispatcher.InvokeAsync(() =>
             {
+                if (!IsCurrentSocialGeneration(generation))
+                {
+                    return;
+                }
+
                 UsernameText.Text = profile.Username;
                 FriendCodeText.Text = FormatFriendCode(profile.FriendCode);
+                CurrentProfileAvatar.UserName = profile.Username;
+                CurrentProfileAvatar.AvatarUrl = profile.AvatarUrl;
                 _currentUserId = profile.Id;
                 StatusText.Visibility = Visibility.Collapsed;
             });
 
-            IReadOnlyList<IncomingFriendRequest>? incomingRequests = null;
-            IReadOnlyList<FriendListItem>? friends = null;
-            string? relationshipsError = null;
-            try
+            await _realtimeCleanupTask;
+            if (!IsCurrentSocialGeneration(generation))
             {
-                incomingRequests = await _friendService.GetIncomingRequestsAsync();
-                friends = await _friendService.GetFriendsAsync();
-            }
-            catch (Exception exception)
-            {
-                relationshipsError = exception.Message;
+                return;
             }
 
-            await _realtimeCleanupTask;
-            string? inboxSubscriptionError = null;
+            var inboxSubscriptionError = (string?)null;
+            var requestSubscriptionError = (string?)null;
             try
             {
-                await _chatService.SubscribeToInboxAsync(HandleInboxMessage);
+                var inboxSubscription = _chatService.SubscribeToInboxAsync(
+                    message => HandleInboxMessage(message, generation));
+                var requestSubscription = _chatService.SubscribeToFriendRequestsAsync(
+                    request => HandleIncomingFriendRequest(request, generation));
+                await Task.WhenAll(inboxSubscription, requestSubscription);
             }
             catch (Exception exception)
             {
                 inboxSubscriptionError = exception.Message;
             }
 
-            int? unreadMessageCount = null;
-            string? unreadCountError = null;
+            IReadOnlyList<IncomingFriendRequest>? incomingRequests = null;
+            IReadOnlyList<FriendListItem>? friends = null;
+            IReadOnlyList<ChatMessage>? unreadMessages = null;
+            var relationshipsVersion = Interlocked.Increment(ref _relationshipsRequestVersion);
+            string? socialDataError = null;
             try
             {
-                unreadMessageCount = await _chatService.GetUnreadMessageCountAsync();
+                var requestsTask = _friendService.GetIncomingRequestsAsync();
+                var friendsTask = _friendService.GetFriendsAsync();
+                var unreadMessagesTask = _chatService.GetUnreadMessagesAsync();
+                await Task.WhenAll(requestsTask, friendsTask, unreadMessagesTask);
+                incomingRequests = requestsTask.Result;
+                friends = friendsTask.Result;
+                unreadMessages = unreadMessagesTask.Result;
             }
             catch (Exception exception)
             {
-                unreadCountError = exception.Message;
+                socialDataError = exception.Message;
             }
 
             await Dispatcher.InvokeAsync(() =>
             {
-                if (incomingRequests is not null && friends is not null)
+                if (!IsCurrentSocialGeneration(generation))
                 {
-                    ReplaceItems(_incomingRequests, incomingRequests);
-                    ReplaceItems(_friends, friends);
+                    return;
                 }
 
-                if (unreadMessageCount.HasValue)
+                if (relationshipsVersion == _relationshipsRequestVersion)
                 {
-                    _unreadMessageCount = unreadMessageCount.Value;
+                    if (incomingRequests is not null && friends is not null)
+                    {
+                        ReplaceItems(_incomingRequests, incomingRequests);
+                        ReplaceItems(_friends, friends);
+                    }
+
+                    if (unreadMessages is not null)
+                    {
+                        _unreadMessageCount = unreadMessages.Count;
+                    }
+
+                    UpdateEmptyStates();
+                    UpdateBadgeCount();
+                    foreach (var request in incomingRequests ?? [])
+                    {
+                        NotificationRequested?.Invoke(new SocialNotification(
+                            $"friend:{request.Friendship.Id:N}",
+                            "Yeni arkadaşlık isteği",
+                            $"{request.Profile.Username} size arkadaşlık isteği gönderdi."));
+                    }
+
+                    foreach (var message in unreadMessages ?? [])
+                    {
+                        NotificationRequested?.Invoke(new SocialNotification(
+                            $"message:{message.Id:N}",
+                            "Yeni mesaj",
+                            "Okunmamış yeni bir mesajınız var."));
+                    }
                 }
 
-                UpdateEmptyStates();
-                UpdateBadgeCount();
-                var errors = new[] { relationshipsError, inboxSubscriptionError, unreadCountError }
+                var errors = new[] { socialDataError, inboxSubscriptionError, requestSubscriptionError }
                     .Where(error => !string.IsNullOrWhiteSpace(error))
                     .ToArray();
                 if (errors.Length == 0)
@@ -238,11 +294,22 @@ public partial class SocialView : UserControl
             return;
         }
 
+        var generation = _socialGeneration;
         await RunBusyAsync(async () =>
         {
             var results = await _friendService.SearchUsersAsync(query);
+            if (!IsCurrentSocialGeneration(generation))
+            {
+                return;
+            }
+
             await Dispatcher.InvokeAsync(() =>
             {
+                if (!IsCurrentSocialGeneration(generation))
+                {
+                    return;
+                }
+
                 ReplaceItems(_searchResults, results);
                 SearchEmptyText.Text = results.Count == 0
                     ? "Bu aramayla eşleşen kullanıcı bulunamadı."
@@ -261,11 +328,23 @@ public partial class SocialView : UserControl
             return;
         }
 
+        var generation = _socialGeneration;
         await RunBusyAsync(async () =>
         {
             var message = await _friendService.SendFriendRequestAsync(targetUserId);
-            await Dispatcher.InvokeAsync(() => SetStatus(message, isError: false));
-            await RefreshRelationshipsAsync();
+            if (!IsCurrentSocialGeneration(generation))
+            {
+                return;
+            }
+
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (IsCurrentSocialGeneration(generation))
+                {
+                    SetStatus(message, isError: false);
+                }
+            });
+            await RefreshRelationshipsAsync(generation);
         });
     }
 
@@ -287,32 +366,84 @@ public partial class SocialView : UserControl
             return;
         }
 
+        var generation = _socialGeneration;
         await RunBusyAsync(async () =>
         {
             var message = await _friendService.RespondToRequestAsync(friendshipId, accept);
-            await Dispatcher.InvokeAsync(() => SetStatus(message, isError: false));
-            await RefreshRelationshipsAsync();
+            if (!IsCurrentSocialGeneration(generation))
+            {
+                return;
+            }
+
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (IsCurrentSocialGeneration(generation))
+                {
+                    SetStatus(message, isError: false);
+                }
+            });
+            await RefreshRelationshipsAsync(generation);
         });
     }
 
-    private async Task RefreshRelationshipsAsync()
+    private async Task RefreshRelationshipsAsync(int? expectedGeneration = null)
     {
         if (_friendService is null || _chatService is null)
         {
             return;
         }
 
-        var incomingRequests = await _friendService.GetIncomingRequestsAsync();
-        var friends = await _friendService.GetFriendsAsync();
-        var unreadMessageCount = await _chatService.GetUnreadMessageCountAsync();
-        await Dispatcher.InvokeAsync(() =>
+        var generation = expectedGeneration ?? _socialGeneration;
+        if (!IsCurrentSocialGeneration(generation))
         {
-            ReplaceItems(_incomingRequests, incomingRequests);
-            ReplaceItems(_friends, friends);
-            _unreadMessageCount = unreadMessageCount;
-            UpdateEmptyStates();
-            UpdateBadgeCount();
-        });
+            return;
+        }
+
+        var requestVersion = Interlocked.Increment(ref _relationshipsRequestVersion);
+        try
+        {
+            var requestsTask = _friendService.GetIncomingRequestsAsync();
+            var friendsTask = _friendService.GetFriendsAsync();
+            var unreadMessagesTask = _chatService.GetUnreadMessagesAsync();
+            await Task.WhenAll(requestsTask, friendsTask, unreadMessagesTask);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (!IsCurrentSocialGeneration(generation) ||
+                    requestVersion != _relationshipsRequestVersion)
+                {
+                    return;
+                }
+
+                ReplaceItems(_incomingRequests, requestsTask.Result);
+                ReplaceItems(_friends, friendsTask.Result);
+                _unreadMessageCount = unreadMessagesTask.Result.Count;
+                UpdateEmptyStates();
+                UpdateBadgeCount();
+                foreach (var request in requestsTask.Result)
+                {
+                    NotificationRequested?.Invoke(new SocialNotification(
+                        $"friend:{request.Friendship.Id:N}",
+                        "Yeni arkadaşlık isteği",
+                        $"{request.Profile.Username} size arkadaşlık isteği gönderdi."));
+                }
+
+                foreach (var message in unreadMessagesTask.Result)
+                {
+                    NotificationRequested?.Invoke(new SocialNotification(
+                        $"message:{message.Id:N}",
+                        "Yeni mesaj",
+                        "Okunmamış yeni bir mesajınız var."));
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            if (IsCurrentSocialGeneration(generation) &&
+                requestVersion == _relationshipsRequestVersion)
+            {
+                await Dispatcher.InvokeAsync(() => SetStatus(exception.Message, isError: true));
+            }
+        }
     }
 
     private async void SignOutButton_Click(object sender, RoutedEventArgs e)
@@ -362,6 +493,8 @@ public partial class SocialView : UserControl
         _activeFriendId = friend.Id;
         ChatFriendNameText.Text = friend.Username;
         ChatFriendCodeText.Text = FormatFriendCode(friend.FriendCode);
+        ChatFriendAvatar.UserName = friend.Username;
+        ChatFriendAvatar.AvatarUrl = friend.AvatarUrl;
         _chatMessages.Clear();
         ChatStatusText.Visibility = Visibility.Collapsed;
         TypingIndicatorText.Visibility = Visibility.Collapsed;
@@ -627,6 +760,7 @@ public partial class SocialView : UserControl
         if (_chatService is not null)
         {
             await _chatService.UnsubscribeFromInboxAsync();
+            await _chatService.UnsubscribeFromFriendRequestsAsync();
         }
     }
 
@@ -642,14 +776,37 @@ public partial class SocialView : UserControl
         }
     }
 
-    private void HandleInboxMessage(ChatMessage message)
+    private void HandleInboxMessage(ChatMessage message, int generation)
     {
+        if (!IsCurrentSocialGeneration(generation))
+        {
+            return;
+        }
+
         if (_activeFriendId == message.SenderId && ChatPanel.Visibility == Visibility.Visible)
         {
             return;
         }
 
+        NotificationRequested?.Invoke(new SocialNotification(
+            $"message:{message.Id:N}",
+            "Yeni mesaj",
+            "Yeni bir mesajınız var."));
         _ = RefreshUnreadMessageCountAsync();
+    }
+
+    private void HandleIncomingFriendRequest(FriendshipModel request, int generation)
+    {
+        if (!IsCurrentSocialGeneration(generation))
+        {
+            return;
+        }
+
+        NotificationRequested?.Invoke(new SocialNotification(
+            $"friend:{request.Id:N}",
+            "Yeni arkadaşlık isteği",
+            "Yeni bir arkadaşlık isteğiniz var."));
+        _ = RefreshRelationshipsAsync(generation);
     }
 
     private void HandleNewChatMessage(ChatMessage message)
@@ -695,28 +852,43 @@ public partial class SocialView : UserControl
             return;
         }
 
+        var generation = _socialGeneration;
+        var userId = _currentUserId;
+        var requestVersion = Interlocked.Increment(ref _unreadRefreshVersion);
         try
         {
-            var unreadMessageCount = await _chatService.GetUnreadMessageCountAsync();
+            var unreadMessages = await _chatService.GetUnreadMessagesAsync();
             await Dispatcher.InvokeAsync(() =>
             {
-                _unreadMessageCount = unreadMessageCount;
+                if (!IsCurrentSocialGeneration(generation) ||
+                    userId != _currentUserId ||
+                    requestVersion != _unreadRefreshVersion)
+                {
+                    return;
+                }
+
+                _unreadMessageCount = unreadMessages.Count;
                 UpdateBadgeCount();
             });
         }
         catch (Exception exception)
         {
-            await Dispatcher.InvokeAsync(() =>
+            if (IsCurrentSocialGeneration(generation) &&
+                userId == _currentUserId &&
+                requestVersion == _unreadRefreshVersion)
             {
-                if (_activeFriendId.HasValue)
+                await Dispatcher.InvokeAsync(() =>
                 {
-                    SetChatStatus(exception.Message, isError: true);
-                }
-                else
-                {
-                    SetStatus(exception.Message, isError: true);
-                }
-            });
+                    if (_activeFriendId.HasValue)
+                    {
+                        SetChatStatus(exception.Message, isError: true);
+                    }
+                    else
+                    {
+                        SetStatus(exception.Message, isError: true);
+                    }
+                });
+            }
         }
     }
 
@@ -830,6 +1002,64 @@ public partial class SocialView : UserControl
         }
     }
 
+    private async void ChooseProfileAvatarButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isUploadingProfileAvatar)
+        {
+            return;
+        }
+
+        if (_friendService is null || _currentUserId is null)
+        {
+            SetStatus("Profil resmi yüklemek için önce sosyal hesabınıza giriş yapın.", isError: true);
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "Profil resmi seç",
+            Filter = "Profil resimleri|*.png;*.jpg;*.jpeg;*.webp",
+            Multiselect = false,
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var fileInfo = new FileInfo(dialog.FileName);
+            if (fileInfo.Length is <= 0 or > 5 * 1024 * 1024)
+            {
+                SetStatus("Profil resmi 5 MB boyut sınırını aşmamalıdır.", isError: true);
+                return;
+            }
+
+            _isUploadingProfileAvatar = true;
+            SetBusy(true);
+            ChooseProfileAvatarButton.Content = "Yükleniyor...";
+            var profile = await _friendService.UploadProfileAvatarAsync(dialog.FileName);
+            if (_currentUserId == profile.Id)
+            {
+                CurrentProfileAvatar.UserName = profile.Username;
+                CurrentProfileAvatar.AvatarUrl = profile.AvatarUrl;
+            }
+
+            SetStatus("Profil resmi güncellendi.", isError: false);
+        }
+        catch (Exception exception)
+        {
+            SetStatus(exception.Message, isError: true);
+        }
+        finally
+        {
+            _isUploadingProfileAvatar = false;
+            SetBusy(false);
+            ChooseProfileAvatarButton.Content = "Profil Resmi Seç";
+        }
+    }
+
     private async Task RunBusyAsync(Func<Task> action)
     {
         if (_isBusy)
@@ -837,6 +1067,7 @@ public partial class SocialView : UserControl
             return;
         }
 
+        var generation = _socialGeneration;
         await Dispatcher.InvokeAsync(() => SetBusy(true));
         try
         {
@@ -844,13 +1075,22 @@ public partial class SocialView : UserControl
         }
         catch (Exception exception)
         {
-            await Dispatcher.InvokeAsync(() => ShowError(exception.Message));
+            if (generation == _socialGeneration)
+            {
+                await Dispatcher.InvokeAsync(() => ShowError(exception.Message));
+            }
         }
         finally
         {
-            await Dispatcher.InvokeAsync(() => SetBusy(false));
+            if (generation == _socialGeneration)
+            {
+                await Dispatcher.InvokeAsync(() => SetBusy(false));
+            }
         }
     }
+
+    private bool IsCurrentSocialGeneration(int generation) =>
+        generation == _socialGeneration && _currentUser is not null;
 
     private void SetBusy(bool isBusy)
     {

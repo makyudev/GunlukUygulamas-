@@ -1,6 +1,7 @@
 using System.Net.Mail;
 using System.Windows;
 using System.Windows.Controls;
+using GunlukUygulamasi.Models;
 using GunlukUygulamasi.Services;
 
 namespace GunlukUygulamasi;
@@ -38,11 +39,13 @@ public partial class AuthView : UserControl
 
     public event Action<AuthUser?>? AuthenticationChanged;
     public event Action<int>? BadgeCountChanged;
+    public event Action<SocialNotification>? NotificationRequested;
 
     public AuthView()
     {
         InitializeComponent();
         SocialContent.BadgeCountChanged += SocialContent_BadgeCountChanged;
+        SocialContent.NotificationRequested += SocialContent_NotificationRequested;
     }
 
     public void ShowUser(AuthUser? user)
@@ -210,6 +213,9 @@ public partial class AuthView : UserControl
     }
 
     private void SocialContent_BadgeCountChanged(int count) => BadgeCountChanged?.Invoke(count);
+
+    private void SocialContent_NotificationRequested(SocialNotification notification) =>
+        NotificationRequested?.Invoke(notification);
 
     private void ShowAuthError(string message)
     {

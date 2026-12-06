@@ -14,6 +14,7 @@ public class AppSettings
     public bool AutoWeatherBadge { get; set; } = true;
     public bool StartWithWindows { get; set; }
     public bool DailyReminderEnabled { get; set; }
+    public bool NotificationSoundEnabled { get; set; } = true;
     public bool GuideDismissed { get; set; }
     public string ReminderTime { get; set; } = "21:00";
     public string ThemeName { get; set; } = "Gece Mavisi";
@@ -25,6 +26,7 @@ public class AppSettings
     public int AquariumFeedCount { get; set; }
     public string? SupabaseSession { get; set; }
     public string? SupabaseUsername { get; set; }
+    public List<string> NotifiedSocialItems { get; set; } = [];
 }
 
 public enum SidebarWidgetKind

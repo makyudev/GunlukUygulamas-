@@ -15,6 +15,9 @@ public sealed class ProfileModel : BaseModel
     [Column("friend_code")]
     public string FriendCode { get; set; } = string.Empty;
 
+    [Column("avatar_url")]
+    public string? AvatarUrl { get; set; }
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 }
@@ -63,3 +66,5 @@ public sealed class ChatMessage : BaseModel
 public sealed record IncomingFriendRequest(FriendshipModel Friendship, ProfileModel Profile);
 
 public sealed record FriendListItem(FriendshipModel Friendship, ProfileModel Profile);
+
+public sealed record SocialNotification(string Key, string Title, string Message);

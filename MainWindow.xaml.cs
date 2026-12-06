@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
@@ -68,6 +69,7 @@ public partial class MainWindow : Window
 
     private const int MaximumStrokeHistory = 100;
     private const int MaximumDecodedPhotoWidth = 1200;
+    private const int GuideStepCount = 4;
 
     private static readonly HashSet<string> SupportedImageExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" };
@@ -78,19 +80,25 @@ public partial class MainWindow : Window
     private readonly WeatherService _weatherService = new();
     private readonly ThemeService _themeService;
     private readonly ReminderService _reminderService;
-    private readonly ObservableCollection<DiaryEntry> _entries = [];
+    private readonly BulkObservableCollection<DiaryEntry> _entries = [];
     private readonly HashSet<Guid> _weatherRequests = [];
     private readonly Dictionary<DiaryPhoto, PhotoVisual> _photoVisuals = [];
     private readonly Dictionary<DiaryPhoto, double> _photoAspectRatios = [];
     private readonly Stack<StrokeHistoryAction> _strokeUndoStack = [];
     private readonly Stack<StrokeHistoryAction> _strokeRedoStack = [];
     private readonly Dictionary<string, bool> _archiveGroupExpansionStates = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _notifiedSocialItems = new(StringComparer.Ordinal);
+    private readonly Queue<SocialNotification> _socialNotificationQueue = new();
+    private readonly object _settingsPersistenceLock = new();
     private readonly MoodOption[] _moods;
     private readonly DispatcherTimer _autoSaveTimer;
     private readonly DispatcherTimer _savedNotificationTimer;
+    private readonly DispatcherTimer _socialNotificationTimer;
     private readonly DispatcherTimer _themeTimer;
     private readonly UpdateService _updateService = new();
     private AppSettings _settings = new();
+    private SidebarWidgetKind _guideSidebarWidget = SidebarWidgetKind.Campfire;
+    private int _guideStep = 1;
     private WeatherSnapshot? _currentWeather;
     private string _pendingThemeName = ThemeService.NightBlue;
     private DiaryEntry? _selectedEntry;
@@ -114,6 +122,7 @@ public partial class MainWindow : Window
     private bool _hasStartedAutomaticUpdateCheck;
     private bool _isRefreshingWeather;
     private readonly bool _startMinimized;
+    private int _notificationPersistenceGeneration;
     private int _authenticationAttemptVersion;
     private int _authenticationScreenGeneration;
     private DrawingTool _drawingTool;
@@ -151,6 +160,7 @@ public partial class MainWindow : Window
         SocialAuthView.AuthService = _authService;
         SocialAuthView.AuthenticationChanged += SocialAuthView_AuthenticationChanged;
         SocialAuthView.BadgeCountChanged += SocialAuthView_BadgeCountChanged;
+        SocialAuthView.NotificationRequested += SocialAuthView_NotificationRequested;
         MiniAquarium.FishStateChanged += MiniAquarium_FishStateChanged;
         _themeService = new ThemeService(Application.Current);
         _startMinimized = Environment.GetCommandLineArgs()
@@ -198,11 +208,28 @@ public partial class MainWindow : Window
                 LastSavedText.Text = $"Son kaydetme: {_selectedEntry.FormattedUpdatedAt}";
             }
         };
+        _socialNotificationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        _socialNotificationTimer.Tick += (_, _) =>
+        {
+            _socialNotificationTimer.Stop();
+            ShowNextSocialNotification();
+        };
 
         try
         {
             _settings = _storage.LoadSettings();
+            _settings.NotifiedSocialItems ??= [];
+            _notifiedSocialItems.Clear();
+            foreach (var notificationKey in _settings.NotifiedSocialItems)
+            {
+                if (!string.IsNullOrWhiteSpace(notificationKey))
+                {
+                    _notifiedSocialItems.Add(notificationKey);
+                }
+            }
+
             ApplySidebarWidgetSettings();
+            SettingsNotificationSoundCheckBox.IsChecked = _settings.NotificationSoundEnabled;
             if (!_security.HasConfiguration)
             {
                 ShowAuthenticationScreen(isFirstRunSetup: true);
@@ -686,6 +713,16 @@ public partial class MainWindow : Window
             UpdateEditorState();
 
             _settings = _storage.LoadSettings();
+            _settings.NotifiedSocialItems ??= [];
+            _notifiedSocialItems.Clear();
+            foreach (var notificationKey in _settings.NotifiedSocialItems)
+            {
+                if (!string.IsNullOrWhiteSpace(notificationKey))
+                {
+                    _notifiedSocialItems.Add(notificationKey);
+                }
+            }
+
             ApplySidebarWidgetSettings();
             _settings.DiaryName = string.IsNullOrWhiteSpace(_settings.DiaryName)
                 ? "Kişisel Günlüğüm"
@@ -793,15 +830,10 @@ public partial class MainWindow : Window
 
             using (_entriesView!.DeferRefresh())
             {
-                _entries.Clear();
-                foreach (var entry in normalizedEntries)
-                {
-                    _entries.Add(entry);
-                }
-
-                ApplySortOrder();
+                _entries.ReplaceAll(normalizedEntries);
             }
 
+            ApplySortOrder();
             EntryCountText.Text = $"{_entries.Count} kayıt";
             try
             {
@@ -816,14 +848,14 @@ public partial class MainWindow : Window
             _themeTimer.Start();
             if (!_settings.GuideDismissed)
             {
-                ShowModal("guide");
+                OpenGuide();
             }
         }
         catch (Exception exception)
         {
             using (_entriesView!.DeferRefresh())
             {
-                _entries.Clear();
+                _entries.ReplaceAll([]);
             }
 
             EntryCountText.Text = $"{_entries.Count} kayıt";
@@ -915,6 +947,79 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SocialAuthView_NotificationRequested(SocialNotification notification)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.InvokeAsync(() => SocialAuthView_NotificationRequested(notification));
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(notification.Key) ||
+            !_notifiedSocialItems.Add(notification.Key))
+        {
+            return;
+        }
+
+        _settings.NotifiedSocialItems ??= [];
+        _settings.NotifiedSocialItems.Add(notification.Key);
+        _socialNotificationQueue.Enqueue(notification);
+        _ = PersistSocialNotificationHistoryAsync();
+        if (!SocialNotificationBorder.IsVisible)
+        {
+            ShowNextSocialNotification();
+        }
+    }
+
+    private async Task PersistSocialNotificationHistoryAsync()
+    {
+        var generation = Interlocked.Increment(ref _notificationPersistenceGeneration);
+        await Task.Delay(120);
+        if (generation != Volatile.Read(ref _notificationPersistenceGeneration))
+        {
+            return;
+        }
+
+        var notificationKeys = _settings.NotifiedSocialItems.ToArray();
+        try
+        {
+            await Task.Run(() =>
+            {
+                lock (_settingsPersistenceLock)
+                {
+                    var latestSettings = _storage.LoadSettings();
+                    latestSettings.NotifiedSocialItems = notificationKeys.ToList();
+                    _storage.SaveSettings(latestSettings);
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            await Dispatcher.InvokeAsync(() =>
+                ShowError("Sosyal bildirim geçmişi kaydedilemedi.", exception));
+        }
+    }
+
+    private void ShowNextSocialNotification()
+    {
+        if (_socialNotificationQueue.Count == 0)
+        {
+            SocialNotificationBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var notification = _socialNotificationQueue.Dequeue();
+        SocialNotificationTitleText.Text = notification.Title;
+        SocialNotificationMessageText.Text = notification.Message;
+        SocialNotificationBorder.Visibility = Visibility.Visible;
+        _socialNotificationTimer.Stop();
+        _socialNotificationTimer.Start();
+        if (_settings.NotificationSoundEnabled)
+        {
+            System.Media.SystemSounds.Asterisk.Play();
+        }
+    }
+
     private void ShowDiaryView()
     {
         SocialAuthView.Visibility = Visibility.Collapsed;
@@ -926,10 +1031,23 @@ public partial class MainWindow : Window
 
     private void SaveSettingsPreservingAuthSession()
     {
-        var latestSettings = _storage.LoadSettings();
-        _settings.SupabaseSession = latestSettings.SupabaseSession;
-        _settings.SupabaseUsername = latestSettings.SupabaseUsername;
-        _storage.SaveSettings(_settings);
+        lock (_settingsPersistenceLock)
+        {
+            var latestSettings = _storage.LoadSettings();
+            _settings.SupabaseSession = latestSettings.SupabaseSession;
+            _settings.SupabaseUsername = latestSettings.SupabaseUsername;
+            _settings.NotifiedSocialItems ??= [];
+            latestSettings.NotifiedSocialItems ??= [];
+            foreach (var notificationKey in latestSettings.NotifiedSocialItems)
+            {
+                if (!_settings.NotifiedSocialItems.Contains(notificationKey, StringComparer.Ordinal))
+                {
+                    _settings.NotifiedSocialItems.Add(notificationKey);
+                }
+            }
+
+            _storage.SaveSettings(_settings);
+        }
     }
 
     private void Window_StateChanged(object? sender, EventArgs e)
@@ -1126,7 +1244,66 @@ public partial class MainWindow : Window
 
     private void CancelModalButton_Click(object sender, RoutedEventArgs e) => CloseModal();
 
-    private void ShowGuideButton_Click(object sender, RoutedEventArgs e) => ShowModal("guide");
+    private void ShowGuideButton_Click(object sender, RoutedEventArgs e) => OpenGuide();
+
+    private void OpenGuide()
+    {
+        _guideStep = 1;
+        _guideSidebarWidget = _settings.SidebarWidget;
+        GuideAquariumPreview.SetSavedState(_settings.AquariumFishName, _settings.AquariumFeedCount);
+        GuideWidgetComboBox.SelectedValue = _guideSidebarWidget.ToString();
+        UpdateGuideWidgetPreview();
+        UpdateGuideStep();
+        ShowModal("guide");
+    }
+
+    private void GuideWidgetComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (GuideWidgetComboBox.SelectedValue is string value &&
+            Enum.TryParse<SidebarWidgetKind>(value, out var widget) &&
+            Enum.IsDefined(widget))
+        {
+            _guideSidebarWidget = widget;
+            UpdateGuideWidgetPreview();
+        }
+    }
+
+    private void UpdateGuideWidgetPreview()
+    {
+        var showAquarium = _guideSidebarWidget == SidebarWidgetKind.Aquarium;
+        GuideAquariumPreview.Visibility = showAquarium ? Visibility.Visible : Visibility.Collapsed;
+        GuideCampfirePreview.Visibility = showAquarium ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void GuideBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_guideStep > 1)
+        {
+            _guideStep--;
+            UpdateGuideStep();
+        }
+    }
+
+    private void GuideNextButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_guideStep < GuideStepCount)
+        {
+            _guideStep++;
+            UpdateGuideStep();
+        }
+    }
+
+    private void UpdateGuideStep()
+    {
+        GuideStep1Card.Visibility = _guideStep == 1 ? Visibility.Visible : Visibility.Collapsed;
+        GuideStep2Card.Visibility = _guideStep == 2 ? Visibility.Visible : Visibility.Collapsed;
+        GuideStep3Card.Visibility = _guideStep == 3 ? Visibility.Visible : Visibility.Collapsed;
+        GuideStep4Card.Visibility = _guideStep == 4 ? Visibility.Visible : Visibility.Collapsed;
+        GuideStepIndicatorText.Text = $"{_guideStep} / {GuideStepCount}";
+        GuideBackButton.IsEnabled = _guideStep > 1;
+        GuideNextButton.Visibility = _guideStep < GuideStepCount ? Visibility.Visible : Visibility.Collapsed;
+        GuideFinishButton.Visibility = _guideStep == GuideStepCount ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void DismissGuideButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1146,7 +1323,27 @@ public partial class MainWindow : Window
         CloseModal();
     }
 
-    private void StartAfterGuideButton_Click(object sender, RoutedEventArgs e) => CloseModal();
+    private void StartAfterGuideButton_Click(object sender, RoutedEventArgs e)
+    {
+        var previousWidget = _settings.SidebarWidget;
+        var wasGuideDismissed = _settings.GuideDismissed;
+        _settings.SidebarWidget = _guideSidebarWidget;
+        _settings.GuideDismissed = true;
+        try
+        {
+            SaveSettingsPreservingAuthSession();
+        }
+        catch (Exception exception)
+        {
+            _settings.SidebarWidget = previousWidget;
+            _settings.GuideDismissed = wasGuideDismissed;
+            ShowError("Rehber tamamlanamadı ve tercihler kaydedilemedi.", exception);
+            return;
+        }
+
+        ApplySidebarWidgetSettings();
+        CloseModal();
+    }
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1163,6 +1360,7 @@ public partial class MainWindow : Window
         SettingsStartWithWindowsCheckBox.IsChecked = _settings.StartWithWindows;
         SettingsDailyReminderCheckBox.IsChecked = _settings.DailyReminderEnabled;
         SettingsReminderTimeTextBox.Text = _settings.ReminderTime;
+        SettingsNotificationSoundCheckBox.IsChecked = _settings.NotificationSoundEnabled;
         DisablePasswordCheckBox.IsChecked = false;
         SettingsNewPasswordBox.Clear();
         SettingsConfirmPasswordBox.Clear();
@@ -1486,8 +1684,11 @@ public partial class MainWindow : Window
             ManualCity = SettingsManualCityTextBox.Text.Trim(),
             StartWithWindows = SettingsStartWithWindowsCheckBox.IsChecked == true,
             DailyReminderEnabled = SettingsDailyReminderCheckBox.IsChecked == true,
+            NotificationSoundEnabled = SettingsNotificationSoundCheckBox.IsChecked == true,
+            GuideDismissed = previousSettings.GuideDismissed,
             ReminderTime = reminderTime,
-            ThemeName = _pendingThemeName
+            ThemeName = _pendingThemeName,
+            NotifiedSocialItems = previousSettings.NotifiedSocialItems
         };
 
         try
@@ -1522,6 +1723,16 @@ public partial class MainWindow : Window
         }
 
         _reminderService.UpdateSettings(_settings);
+        _settings.NotifiedSocialItems ??= [];
+        _notifiedSocialItems.Clear();
+        foreach (var notificationKey in _settings.NotifiedSocialItems)
+        {
+            if (!string.IsNullOrWhiteSpace(notificationKey))
+            {
+                _notifiedSocialItems.Add(notificationKey);
+            }
+        }
+
         ApplySidebarWidgetSettings();
         _pendingThemeName = _settings.ThemeName;
         ApplyThemeSafely(_settings.ThemeName);
@@ -4366,6 +4577,23 @@ public partial class MainWindow : Window
         ToggleButton AspectRatioToggle,
         System.Windows.Shapes.Path AspectRatioIcon,
         Thumb ResizeThumb);
+
+    private sealed class BulkObservableCollection<T> : ObservableCollection<T>
+    {
+        public void ReplaceAll(IEnumerable<T> items)
+        {
+            var replacement = items.ToArray();
+            Items.Clear();
+            foreach (var item in replacement)
+            {
+                Items.Add(item);
+            }
+
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
+    }
 }
 
 public sealed class MoodIconConverter : IValueConverter

@@ -21,6 +21,8 @@ public sealed class ChatService
     private IRealtimeBroadcast? _typingBroadcast;
     private Supabase.Client? _inboxClient;
     private IRealtimeChannel? _inboxChannel;
+    private Supabase.Client? _friendRequestClient;
+    private IRealtimeChannel? _friendRequestChannel;
     private Guid _activeUserId;
     private Guid _activeFriendId;
 
@@ -37,18 +39,19 @@ public sealed class ChatService
         try
         {
             var (client, userId, _) = await _authService.GetAuthenticatedContextAsync();
-            var sent = await client.From<ChatMessage>()
+            var sentTask = client.From<ChatMessage>()
                 .Filter("sender_id", Operator.Equals, userId.ToString())
                 .Filter("receiver_id", Operator.Equals, friendId.ToString())
                 .Order("created_at", Ordering.Ascending)
                 .Get();
-            var received = await client.From<ChatMessage>()
+            var receivedTask = client.From<ChatMessage>()
                 .Filter("sender_id", Operator.Equals, friendId.ToString())
                 .Filter("receiver_id", Operator.Equals, userId.ToString())
                 .Order("created_at", Ordering.Ascending)
                 .Get();
+            await Task.WhenAll(sentTask, receivedTask);
 
-            return sent.Models.Concat(received.Models)
+            return sentTask.Result.Models.Concat(receivedTask.Result.Models)
                 .OrderBy(message => message.CreatedAt)
                 .ThenBy(message => message.Id)
                 .ToArray();
@@ -97,18 +100,12 @@ public sealed class ChatService
         try
         {
             var (client, userId, _) = await _authService.GetAuthenticatedContextAsync();
-            var incomingMessages = await client.From<ChatMessage>()
+            await client.From<ChatMessage>()
                 .Filter("sender_id", Operator.Equals, friendId.ToString())
                 .Filter("receiver_id", Operator.Equals, userId.ToString())
-                .Get();
-
-            foreach (var message in incomingMessages.Models.Where(message => message.ReadAt == null))
-            {
-                await client.From<ChatMessage>()
-                    .Filter("id", Operator.Equals, message.Id.ToString())
-                    .Set(candidate => candidate.ReadAt!, DateTime.UtcNow)
-                    .Update();
-            }
+                .Filter("read_at", Operator.Is, "null")
+                .Set(message => message.ReadAt!, DateTime.UtcNow)
+                .Update();
         }
         catch (Exception exception)
         {
@@ -138,13 +135,19 @@ public sealed class ChatService
 
     public async Task<int> GetUnreadMessageCountAsync()
     {
+        return (await GetUnreadMessagesAsync()).Count;
+    }
+
+    public async Task<IReadOnlyList<ChatMessage>> GetUnreadMessagesAsync()
+    {
         try
         {
             var (client, userId, _) = await _authService.GetAuthenticatedContextAsync();
             var response = await client.From<ChatMessage>()
                 .Filter("receiver_id", Operator.Equals, userId.ToString())
+                .Filter("read_at", Operator.Is, "null")
                 .Get();
-            return response.Models.Count(message => message.ReadAt == null);
+            return response.Models;
         }
         catch (Exception exception)
         {
@@ -167,7 +170,9 @@ public sealed class ChatService
                 (_, change) =>
                 {
                     var message = change.Model<ChatMessage>();
-                    if (message is not null && message.ReceiverId == userId)
+                    if (message is not null &&
+                        message.ReceiverId == userId &&
+                        message.ReadAt is null)
                     {
                         _dispatcher.InvokeAsync(() => onIncomingMessage(message));
                     }
@@ -190,6 +195,52 @@ public sealed class ChatService
             UnsubscribeFromInboxCore();
             throw new InvalidOperationException(
                 $"Gelen mesaj bildirimi başlatılamadı: {exception.Message}",
+                exception);
+        }
+        finally
+        {
+            _subscriptionLock.Release();
+        }
+    }
+
+    public async Task SubscribeToFriendRequestsAsync(Action<FriendshipModel> onIncomingRequest)
+    {
+        ArgumentNullException.ThrowIfNull(onIncomingRequest);
+        await _subscriptionLock.WaitAsync();
+        try
+        {
+            UnsubscribeFromFriendRequestsCore();
+            var (client, userId, _) = await _authService.GetAuthenticatedContextAsync();
+            var channel = client.Realtime.Channel("public:friendship-inbox");
+            channel.OnPostgresChange(
+                (_, change) =>
+                {
+                    var request = change.Model<FriendshipModel>();
+                    if (request is not null &&
+                        request.AddresseeId == userId &&
+                        string.Equals(request.Status, "pending", StringComparison.Ordinal))
+                    {
+                        _dispatcher.InvokeAsync(() => onIncomingRequest(request));
+                    }
+                },
+                PostgresChangesOptions.ListenType.Inserts,
+                new PostgresChangesFilter
+                {
+                    Schema = "public",
+                    Table = "friendships",
+                    Filter = $"addressee_id=eq.{userId}"
+                });
+            channel.AddErrorHandler((_, error) => RealtimeError?.Invoke(error.ToString()));
+
+            _friendRequestClient = client;
+            _friendRequestChannel = channel;
+            await channel.Subscribe();
+        }
+        catch (Exception exception)
+        {
+            UnsubscribeFromFriendRequestsCore();
+            throw new InvalidOperationException(
+                $"Arkadaşlık isteği bildirimi başlatılamadı: {exception.Message}",
                 exception);
         }
         finally
@@ -375,6 +426,25 @@ public sealed class ChatService
         }
     }
 
+    public async Task UnsubscribeFromFriendRequestsAsync()
+    {
+        await _subscriptionLock.WaitAsync();
+        try
+        {
+            UnsubscribeFromFriendRequestsCore();
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException(
+                $"Arkadaşlık isteği bildirimi kapatılamadı: {exception.Message}",
+                exception);
+        }
+        finally
+        {
+            _subscriptionLock.Release();
+        }
+    }
+
     private void UnsubscribeFromMessagesCore()
     {
         var channel = _messageChannel;
@@ -404,6 +474,18 @@ public sealed class ChatService
         var client = _inboxClient;
         _inboxChannel = null;
         _inboxClient = null;
+        if (channel is not null)
+        {
+            RemoveChannel(client, channel);
+        }
+    }
+
+    private void UnsubscribeFromFriendRequestsCore()
+    {
+        var channel = _friendRequestChannel;
+        var client = _friendRequestClient;
+        _friendRequestChannel = null;
+        _friendRequestClient = null;
         if (channel is not null)
         {
             RemoveChannel(client, channel);

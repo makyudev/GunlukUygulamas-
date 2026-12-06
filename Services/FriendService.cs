@@ -1,5 +1,11 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Threading;
 using GunlukUygulamasi.Models;
 using Supabase.Postgrest;
 using Supabase.Postgrest.Exceptions;
@@ -9,6 +15,13 @@ namespace GunlukUygulamasi.Services;
 
 public sealed class FriendService
 {
+    private const int MaximumAvatarFileSize = 5 * 1024 * 1024;
+    private const int MaximumAvatarDimension = 512;
+    private static readonly HttpClient AvatarStorageClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(60)
+    };
+    private static readonly SemaphoreSlim AvatarUploadLogLock = new(1, 1);
     private readonly AuthService _authService;
 
     public FriendService(AuthService authService)
@@ -87,6 +100,169 @@ public sealed class FriendService
         }
     }
 
+    public async Task<ProfileModel> UploadProfileAvatarAsync(string imagePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(imagePath);
+        var fileInfo = new FileInfo(imagePath);
+        if (!fileInfo.Exists)
+        {
+            throw new FileNotFoundException("Seçilen görsel bulunamadı.", imagePath);
+        }
+
+        if (fileInfo.Length is <= 0 or > MaximumAvatarFileSize)
+        {
+            throw new InvalidDataException("Profil resmi 5 MB boyut sınırını aşmamalıdır.");
+        }
+
+        var extension = Path.GetExtension(imagePath);
+        if (!new[] { ".png", ".jpg", ".jpeg", ".webp" }
+                .Contains(extension, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Profil resmi PNG, JPG veya WebP biçiminde olmalıdır.");
+        }
+
+        var sourceBytes = await File.ReadAllBytesAsync(imagePath);
+        var avatarBytes = await Task.Run(() =>
+            AvatarImageProcessor.NormalizeToPng(sourceBytes, MaximumAvatarDimension));
+
+        var (client, userId, _) = await _authService.GetAuthenticatedContextAsync();
+        var accessToken = client.Auth.CurrentSession?.AccessToken;
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            throw new InvalidOperationException(
+                "Oturum doğrulanamadı. Lütfen hesabınızdan çıkış yapıp yeniden giriş yapın.");
+        }
+
+        var objectPath = $"{userId:N}/{Guid.NewGuid():N}.png";
+        await UploadAvatarObjectAsync(objectPath, avatarBytes, accessToken);
+
+        var publicUrl = GetPublicAvatarUrl(objectPath);
+        var avatarUrl = $"{publicUrl}?v={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+        try
+        {
+            await client.From<ProfileModel>()
+                .Filter("id", Operator.Equals, userId.ToString())
+                .Set(profile => profile.AvatarUrl!, avatarUrl)
+                .Update();
+
+            return await GetProfileByIdAsync(client, userId)
+                ?? throw new InvalidOperationException("Profil resmi güncellendi ancak profil tekrar okunamadı.");
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException(
+                "Görsel yüklendi ancak profil kaydı güncellenemedi. profiles.avatar_url alanı için güncelleme izinlerini kontrol edip yeniden deneyin.",
+                exception);
+        }
+    }
+
+    private async Task UploadAvatarObjectAsync(
+        string objectPath,
+        byte[] avatarBytes,
+        string accessToken)
+    {
+        var encodedPath = string.Join("/", objectPath.Split('/').Select(Uri.EscapeDataString));
+        var requestUri = $"{AuthService.SupabaseUrl.TrimEnd('/')}/storage/v1/object/avatars/{encodedPath}";
+        using var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
+        request.Headers.Add("apikey", AuthService.SupabaseKey);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        request.Content = new ByteArrayContent(avatarBytes);
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+
+        try
+        {
+            using var response = await AvatarStorageClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead);
+            if (!response.IsSuccessStatusCode)
+            {
+                var responseBody = await ReadResponseBodyForDiagnosticsAsync(response);
+                await LogAvatarUploadFailureAsync(request, response, responseBody, null);
+                var userResponseBody = responseBody.Length > 1200
+                    ? $"{responseBody[..1200]} [yanıt ayrıntısı kısaltıldı]"
+                    : responseBody;
+                var responseDetails = string.IsNullOrWhiteSpace(responseBody)
+                    ? "Supabase yanıt gövdesi boş."
+                    : $"Supabase yanıtı: {userResponseBody}";
+                throw new InvalidOperationException(
+                    $"Profil resmi depolama alanına yüklenemedi (HTTP {(int)response.StatusCode}). {responseDetails}");
+            }
+        }
+        catch (TaskCanceledException exception)
+        {
+            await LogAvatarUploadFailureAsync(request, null, string.Empty, exception);
+            throw new InvalidOperationException(
+                "Profil resmi yükleme isteği zaman aşımına uğradı. İnternet bağlantınızı kontrol edip yeniden deneyin.",
+                exception);
+        }
+        catch (HttpRequestException exception)
+        {
+            await LogAvatarUploadFailureAsync(request, null, string.Empty, exception);
+            throw new InvalidOperationException(
+                "Supabase Storage'a bağlanılamadı. İnternet bağlantınızı ve 'avatars' bucket ayarlarını kontrol edin.",
+                exception);
+        }
+    }
+
+    private async Task LogAvatarUploadFailureAsync(
+        HttpRequestMessage request,
+        HttpResponseMessage? response,
+        string responseBody,
+        Exception? exception)
+    {
+        var upsert = request.Headers.TryGetValues("x-upsert", out var upsertValues)
+            ? string.Join(",", upsertValues)
+            : "(gönderilmedi)";
+        var logEntry = JsonSerializer.Serialize(new
+        {
+            Timestamp = DateTimeOffset.UtcNow,
+            Method = request.Method.Method,
+            Url = request.RequestUri?.ToString(),
+            RequestHeaders = new
+            {
+                Apikey = "[REDACTED]",
+                Authorization = "Bearer [REDACTED]",
+                ContentType = request.Content?.Headers.ContentType?.ToString(),
+                XUpsert = upsert
+            },
+            StatusCode = response is null ? (int?)null : (int)response.StatusCode,
+            ResponseBody = responseBody,
+            Exception = exception?.ToString()
+        }) + Environment.NewLine;
+        var logPath = Path.Combine(_authService.DataDirectory, "avatar-upload.log");
+
+        await AvatarUploadLogLock.WaitAsync();
+        try
+        {
+            await File.AppendAllTextAsync(logPath, logEntry);
+        }
+        catch (Exception logException) when (
+            logException is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceError("Profil resmi yükleme tanılama kaydı yazılamadı: {0}", logException);
+        }
+        finally
+        {
+            AvatarUploadLogLock.Release();
+        }
+    }
+
+    private static async Task<string> ReadResponseBodyForDiagnosticsAsync(HttpResponseMessage response)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync();
+        using var reader = new StreamReader(stream);
+        var buffer = new char[8192];
+        var count = await reader.ReadAsync(buffer.AsMemory());
+        var body = new string(buffer, 0, count).Trim();
+        return count == buffer.Length ? $"{body} [yanıt gövdesi kesildi]" : body;
+    }
+
+    private static string GetPublicAvatarUrl(string objectPath)
+    {
+        var encodedPath = string.Join("/", objectPath.Split('/').Select(Uri.EscapeDataString));
+        return $"{AuthService.SupabaseUrl.TrimEnd('/')}/storage/v1/object/public/avatars/{encodedPath}";
+    }
+
     public async Task<IReadOnlyList<ProfileModel>> SearchUsersAsync(string query)
     {
         try
@@ -148,23 +324,24 @@ public sealed class FriendService
                 return "Kendinize arkadaşlık isteği gönderemezsiniz.";
             }
 
-            var targetProfile = await client.From<ProfileModel>()
+            var targetProfileTask = client.From<ProfileModel>()
                 .Filter("id", Operator.Equals, targetUserId.ToString())
                 .Get();
-            if (targetProfile.Models.Count == 0)
+            var outgoingTask = client.From<FriendshipModel>()
+                .Filter("requester_id", Operator.Equals, userId.ToString())
+                .Filter("addressee_id", Operator.Equals, targetUserId.ToString())
+                .Get();
+            var incomingTask = client.From<FriendshipModel>()
+                .Filter("requester_id", Operator.Equals, targetUserId.ToString())
+                .Filter("addressee_id", Operator.Equals, userId.ToString())
+                .Get();
+            await Task.WhenAll(targetProfileTask, outgoingTask, incomingTask);
+            if (targetProfileTask.Result.Models.Count == 0)
             {
                 return "Bu kullanıcı bulunamadı.";
             }
 
-            var outgoing = await client.From<FriendshipModel>()
-                .Filter("requester_id", Operator.Equals, userId.ToString())
-                .Filter("addressee_id", Operator.Equals, targetUserId.ToString())
-                .Get();
-            var incoming = await client.From<FriendshipModel>()
-                .Filter("requester_id", Operator.Equals, targetUserId.ToString())
-                .Filter("addressee_id", Operator.Equals, userId.ToString())
-                .Get();
-            var existing = outgoing.Models.Concat(incoming.Models)
+            var existing = outgoingTask.Result.Models.Concat(incomingTask.Result.Models)
                 .FirstOrDefault(friendship =>
                     friendship.Status is "pending" or "accepted");
 
@@ -206,15 +383,14 @@ public sealed class FriendService
                 .Filter("addressee_id", Operator.Equals, userId.ToString())
                 .Filter("status", Operator.Equals, "pending")
                 .Get();
-            var requests = new List<IncomingFriendRequest>();
-
-            foreach (var friendship in friendships.Models)
-            {
-                var profile = await GetProfileAsync(client, friendship.RequesterId);
-                requests.Add(new IncomingFriendRequest(friendship, profile));
-            }
-
-            return requests;
+            var profiles = await GetProfilesByIdsAsync(
+                client,
+                friendships.Models.Select(friendship => friendship.RequesterId));
+            return friendships.Models
+                .Select(friendship => new IncomingFriendRequest(
+                    friendship,
+                    GetRequiredProfile(profiles, friendship.RequesterId)))
+                .ToArray();
         }
         catch (Exception exception)
         {
@@ -262,36 +438,42 @@ public sealed class FriendService
         try
         {
             var (client, userId, _) = await _authService.GetAuthenticatedContextAsync();
-            var sentRequests = await client.From<FriendshipModel>()
+            var sentRequestsTask = client.From<FriendshipModel>()
                 .Filter("requester_id", Operator.Equals, userId.ToString())
                 .Filter("status", Operator.Equals, "accepted")
                 .Get();
-            var receivedRequests = await client.From<FriendshipModel>()
+            var receivedRequestsTask = client.From<FriendshipModel>()
                 .Filter("addressee_id", Operator.Equals, userId.ToString())
                 .Filter("status", Operator.Equals, "accepted")
                 .Get();
-            var friends = new List<FriendListItem>();
+            await Task.WhenAll(sentRequestsTask, receivedRequestsTask);
             var seenUserIds = new HashSet<Guid>();
+            var relationships = new List<(FriendshipModel Friendship, Guid FriendId)>();
 
-            foreach (var friendship in sentRequests.Models)
+            foreach (var friendship in sentRequestsTask.Result.Models)
             {
                 if (seenUserIds.Add(friendship.AddresseeId))
                 {
-                    var profile = await GetProfileAsync(client, friendship.AddresseeId);
-                    friends.Add(new FriendListItem(friendship, profile));
+                    relationships.Add((friendship, friendship.AddresseeId));
                 }
             }
 
-            foreach (var friendship in receivedRequests.Models)
+            foreach (var friendship in receivedRequestsTask.Result.Models)
             {
                 if (seenUserIds.Add(friendship.RequesterId))
                 {
-                    var profile = await GetProfileAsync(client, friendship.RequesterId);
-                    friends.Add(new FriendListItem(friendship, profile));
+                    relationships.Add((friendship, friendship.RequesterId));
                 }
             }
 
-            return friends;
+            var profiles = await GetProfilesByIdsAsync(
+                client,
+                relationships.Select(relationship => relationship.FriendId));
+            return relationships
+                .Select(relationship => new FriendListItem(
+                    relationship.Friendship,
+                    GetRequiredProfile(profiles, relationship.FriendId)))
+                .ToArray();
         }
         catch (Exception exception)
         {
@@ -317,6 +499,31 @@ public sealed class FriendService
 
         return response.Models.FirstOrDefault()
             ?? throw new InvalidOperationException("Bir arkadaşın profil bilgisi bulunamadı.");
+    }
+
+    private static async Task<IReadOnlyDictionary<Guid, ProfileModel>> GetProfilesByIdsAsync(
+        Supabase.Client client,
+        IEnumerable<Guid> userIds)
+    {
+        var ids = userIds.Distinct().ToArray();
+        if (ids.Length == 0)
+        {
+            return new Dictionary<Guid, ProfileModel>();
+        }
+
+        var response = await client.From<ProfileModel>()
+            .Filter("id", Operator.In, ids.Select(id => (object)id.ToString()).ToList())
+            .Get();
+        return response.Models.ToDictionary(profile => profile.Id);
+    }
+
+    private static ProfileModel GetRequiredProfile(
+        IReadOnlyDictionary<Guid, ProfileModel> profiles,
+        Guid userId)
+    {
+        return profiles.TryGetValue(userId, out var profile)
+            ? profile
+            : throw new InvalidOperationException("Bir arkadaşın profil bilgisi bulunamadı.");
     }
 
     private static bool IsUniqueViolation(Exception exception)
