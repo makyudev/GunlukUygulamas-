@@ -1,7 +1,8 @@
 <UserControl x:Class="GunlukUygulamasi.Controls.CampfireAnimationControl"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             Height="120" MinHeight="120" UseLayoutRounding="True">
+             Height="120" MinHeight="120" UseLayoutRounding="True"
+             SnapsToDevicePixels="True">
     <Border Background="{DynamicResource BgSurfaceBrush}"
             BorderBrush="{DynamicResource BorderSubtleBrush}"
             BorderThickness="1"

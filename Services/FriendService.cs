@@ -121,7 +121,17 @@ public sealed class FriendService
             throw new InvalidDataException("Profil resmi PNG, JPG veya WebP biçiminde olmalıdır.");
         }
 
-        var sourceBytes = await File.ReadAllBytesAsync(imagePath);
+        byte[] sourceBytes;
+        try
+        {
+            sourceBytes = await File.ReadAllBytesAsync(imagePath);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            throw new InvalidOperationException("Seçilen profil resmi okunamadı.", exception);
+        }
+
         var avatarBytes = await Task.Run(() =>
             AvatarImageProcessor.NormalizeToPng(sourceBytes, MaximumAvatarDimension));
 

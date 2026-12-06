@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -19,7 +20,33 @@ public sealed class DiarySecurityService
         _securityFilePath = Path.Combine(dataDirectory, "guvenlik.json");
     }
 
-    public bool HasConfiguration => File.Exists(_securityFilePath);
+    public bool HasConfiguration
+    {
+        get
+        {
+            try
+            {
+                _ = File.GetAttributes(_securityFilePath);
+                return true;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                throw new InvalidOperationException(
+                    "Günlük güvenlik yapılandırmasının erişimi denetlenemedi.",
+                    exception);
+            }
+        }
+    }
+
     public bool PasswordEnabled => LoadState().PasswordEnabled;
 
     public byte[] InitializeWithoutPassword()
@@ -179,12 +206,25 @@ public sealed class DiarySecurityService
             return _state;
         }
 
-        if (!File.Exists(_securityFilePath))
+        string json;
+        try
+        {
+            json = File.ReadAllText(_securityFilePath);
+        }
+        catch (FileNotFoundException)
         {
             throw new InvalidOperationException("Güvenlik yapılandırması bulunamadı.");
         }
+        catch (DirectoryNotFoundException)
+        {
+            throw new InvalidOperationException("Güvenlik yapılandırması bulunamadı.");
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            throw new InvalidOperationException("Günlük güvenlik yapılandırması okunamadı.", exception);
+        }
 
-        var json = File.ReadAllText(_securityFilePath);
         _state = JsonSerializer.Deserialize<SecurityState>(json, JsonOptions)
             ?? throw new InvalidDataException("Güvenlik yapılandırması okunamadı.");
         return _state;
@@ -199,6 +239,11 @@ public sealed class DiarySecurityService
             File.WriteAllText(tempPath, json);
             File.Move(tempPath, _securityFilePath, overwrite: true);
             _state = state;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            throw new InvalidOperationException("Günlük güvenlik yapılandırması kaydedilemedi.", exception);
         }
         finally
         {

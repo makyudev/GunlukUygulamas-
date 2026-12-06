@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
+using System.Security;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -27,32 +28,47 @@ public class DiaryStorageService
 
     public DiaryStorageService(string? dataDirectory = null)
     {
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(localAppData))
+        DataDirectory = dataDirectory is null
+            ? AppDataPaths.ApplicationDataDirectory
+            : Path.GetFullPath(dataDirectory);
+        try
         {
-            localAppData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "AppData",
-                "Local");
+            Directory.CreateDirectory(DataDirectory);
+            EntriesFilePath = Path.Combine(DataDirectory, "gunlukler.json");
+            SettingsFilePath = Path.Combine(DataDirectory, "ayarlar.json");
+            PhotosDirectory = Path.Combine(DataDirectory, "Fotograflar");
+            Directory.CreateDirectory(PhotosDirectory);
         }
-
-        DataDirectory = Path.GetFullPath(dataDirectory ?? Path.Combine(localAppData, "GunlukUygulamasi"));
-        Directory.CreateDirectory(DataDirectory);
-
-        EntriesFilePath = Path.Combine(DataDirectory, "gunlukler.json");
-        SettingsFilePath = Path.Combine(DataDirectory, "ayarlar.json");
-        PhotosDirectory = Path.Combine(DataDirectory, "Fotograflar");
-        Directory.CreateDirectory(PhotosDirectory);
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            throw new InvalidOperationException(
+                $"Uygulama veri klasörü hazırlanamadı: {DataDirectory}",
+                exception);
+        }
     }
 
     public List<DiaryEntry> LoadEntries(byte[] encryptionKey)
     {
-        if (!File.Exists(EntriesFilePath))
+        byte[] fileBytes;
+        try
+        {
+            fileBytes = File.ReadAllBytes(EntriesFilePath);
+        }
+        catch (FileNotFoundException)
         {
             return [];
         }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            throw new InvalidOperationException("Günlük dosyası okunamadı.", exception);
+        }
 
-        var fileBytes = File.ReadAllBytes(EntriesFilePath);
         if (fileBytes.Length == 0)
         {
             return [];
@@ -78,37 +94,72 @@ public class DiaryStorageService
 
     public void SaveEntries(IEnumerable<DiaryEntry> entries, byte[] encryptionKey)
     {
-        Directory.CreateDirectory(DataDirectory);
-        var clearBytes = JsonSerializer.SerializeToUtf8Bytes(entries, JsonOptions);
         try
         {
-            var encryptedBytes = Encrypt(clearBytes, encryptionKey);
-            WriteAtomically(EntriesFilePath, encryptedBytes);
-            CryptographicOperations.ZeroMemory(encryptedBytes);
+            Directory.CreateDirectory(DataDirectory);
+            var clearBytes = JsonSerializer.SerializeToUtf8Bytes(entries, JsonOptions);
+            try
+            {
+                var encryptedBytes = Encrypt(clearBytes, encryptionKey);
+                try
+                {
+                    WriteAtomically(EntriesFilePath, encryptedBytes);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(encryptedBytes);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(clearBytes);
+            }
         }
-        finally
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
         {
-            CryptographicOperations.ZeroMemory(clearBytes);
+            throw new InvalidOperationException("Şifreli günlük dosyası kaydedilemedi.", exception);
         }
     }
 
     public string CopyPhotoToStorage(string sourcePath)
     {
-        Directory.CreateDirectory(PhotosDirectory);
-        var extension = Path.GetExtension(sourcePath);
-        var destinationPath = Path.Combine(PhotosDirectory, $"{Guid.NewGuid():N}{extension}");
-        File.Copy(sourcePath, destinationPath);
-        return destinationPath;
+        try
+        {
+            Directory.CreateDirectory(PhotosDirectory);
+            var extension = Path.GetExtension(sourcePath);
+            var destinationPath = Path.Combine(PhotosDirectory, $"{Guid.NewGuid():N}{extension}");
+            File.Copy(sourcePath, destinationPath);
+            return destinationPath;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            throw new InvalidOperationException("Fotoğraf günlük klasörüne kopyalanamadı.", exception);
+        }
     }
 
     public AppSettings LoadSettings()
     {
-        if (!File.Exists(SettingsFilePath))
+        string json;
+        try
+        {
+            json = File.ReadAllText(SettingsFilePath);
+        }
+        catch (FileNotFoundException)
         {
             return new AppSettings();
         }
+        catch (DirectoryNotFoundException)
+        {
+            return new AppSettings();
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            throw new InvalidOperationException("Uygulama ayarları okunamadı.", exception);
+        }
 
-        var json = File.ReadAllText(SettingsFilePath);
         if (string.IsNullOrWhiteSpace(json))
         {
             return new AppSettings();
@@ -119,9 +170,17 @@ public class DiaryStorageService
 
     public void SaveSettings(AppSettings settings)
     {
-        Directory.CreateDirectory(DataDirectory);
-        var json = JsonSerializer.Serialize(settings, JsonOptions);
-        WriteAtomically(SettingsFilePath, Encoding.UTF8.GetBytes(json));
+        try
+        {
+            Directory.CreateDirectory(DataDirectory);
+            var json = JsonSerializer.Serialize(settings, JsonOptions);
+            WriteAtomically(SettingsFilePath, Encoding.UTF8.GetBytes(json));
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            throw new InvalidOperationException("Uygulama ayarları kaydedilemedi.", exception);
+        }
     }
 
     private static byte[] Encrypt(byte[] clearBytes, byte[] key)

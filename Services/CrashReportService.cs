@@ -33,17 +33,7 @@ public static partial class CrashReportService
                 return;
             }
 
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrWhiteSpace(localAppData))
-            {
-                localAppData = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    "AppData",
-                    "Local");
-            }
-
-            var logDirectory = Path.Combine(localAppData, "GunlukUygulamasi");
-            Directory.CreateDirectory(logDirectory);
+            var logDirectory = AppDataPaths.ApplicationDataDirectory;
             var appVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "unknown";
             var normalizedSource = string.IsNullOrWhiteSpace(source) ? "Unknown" : source.Trim();
             var logEntry = $"[{DateTimeOffset.Now:O}] Source: {normalizedSource}; " +

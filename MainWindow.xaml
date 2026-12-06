@@ -6,6 +6,8 @@
         xmlns:local="clr-namespace:GunlukUygulamasi"
         xmlns:controls="clr-namespace:GunlukUygulamasi.Controls"
         mc:Ignorable="d"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         Title="Kişisel Günlüğüm"
         Icon="app.ico"
         Height="740"

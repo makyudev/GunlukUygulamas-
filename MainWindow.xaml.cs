@@ -1631,8 +1631,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!double.TryParse(SettingsFontSizeTextBox.Text, NumberStyles.Float,
-                CultureInfo.InvariantCulture, out var fontSize) || fontSize is < 10 or > 32)
+        var fontSizeText = SettingsFontSizeTextBox.Text.Trim();
+        if ((!double.TryParse(fontSizeText, NumberStyles.Float,
+                 CultureInfo.CurrentCulture, out var fontSize) &&
+             !double.TryParse(fontSizeText, NumberStyles.Float,
+                 CultureInfo.InvariantCulture, out fontSize)) ||
+            fontSize is < 10 or > 32)
         {
             ShowValidationError("Yazı boyutu 10 ile 32 arasında olmalıdır.", SettingsFontSizeTextBox);
             return;

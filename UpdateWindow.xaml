@@ -1,6 +1,8 @@
 <Window x:Class="GunlukUygulamasi.UpdateWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         Title="Güncelleme"
         Icon="app.ico"
         Width="560"
